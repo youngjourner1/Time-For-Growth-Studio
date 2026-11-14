@@ -9,14 +9,15 @@ import { isIncomplete } from "@/lib/pipeline-runner";
 import { ContinueButton } from "@/components/ContinueButton";
 import { supabase } from "@/integrations/supabase/client";
 import { createZip, type ZipEntry } from "@/lib/zip";
+import { RenderVideoTab } from "@/components/RenderVideoTab";
 
 export const Route = createFileRoute("/_authenticated/projects/$id")({
   head: () => ({
     meta: [
       { title: "Project workspace — Time For Growth Studio" },
-      { name: "description", content: "Script, storyboard, YouTube pack and export for this video." },
+      { name: "description", content: "Script, storyboard, YouTube pack, video render and export for this video." },
       { property: "og:title", content: "Project workspace" },
-      { property: "og:description", content: "Everything this episode needs before CapCut." },
+      { property: "og:description", content: "Everything this episode needs from script to final rendered video." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -24,7 +25,7 @@ export const Route = createFileRoute("/_authenticated/projects/$id")({
   component: Workspace,
 });
 
-const TABS = ["Overview", "Script", "Storyboard", "Shorts", "Thumbnails", "YouTube", "Export"] as const;
+const TABS = ["Overview", "Script", "Storyboard", "Shorts", "Thumbnails", "YouTube", "Render Video", "Export"] as const;
 
 function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
@@ -695,6 +696,15 @@ function Workspace() {
           busy={busy}
           onSave={(patch) => act("meta", () => saveMeta({ data: { project_id: id, ...patch } }))}
           onRegenerate={() => act("regenMeta", () => regenMeta({ data: { projectId: id } }))}
+        />
+      )}
+
+      {tab === "Render Video" && (
+        <RenderVideoTab
+          projectId={id}
+          projectTitle={project.title ?? "Untitled"}
+          scenes={scenes}
+          isShort={isShort}
         />
       )}
 

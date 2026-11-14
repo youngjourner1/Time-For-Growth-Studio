@@ -14,22 +14,22 @@ export type ProjectBundleInput = {
   project: {
     id: string;
     title: string;
-    duration_minutes?: number;
-    pipeline?: Record<string, unknown>;
+    duration_minutes?: number | undefined;
+    pipeline?: Record<string, unknown> | undefined;
   };
-  script?: { body?: string };
+  script?: { body?: string } | undefined;
   scenes: {
-    id?: string;
+    id?: string | undefined;
     scene_number: number;
-    narration?: string | null;
-    duration_seconds?: number | null;
-    image_url?: string | null;
-    image_prompt?: string | null;
-    camera?: string | null;
-    start_seconds?: number | null;
-    end_seconds?: number | null;
+    narration?: string | null | undefined;
+    duration_seconds?: number | null | undefined;
+    image_url?: string | null | undefined;
+    image_prompt?: string | null | undefined;
+    camera?: string | null | undefined;
+    start_seconds?: number | null | undefined;
+    end_seconds?: number | null | undefined;
   }[];
-  captions?: { srt?: string | null };
+  captions?: { srt?: string | null } | undefined;
 };
 
 /**
@@ -182,6 +182,28 @@ export async function buildTimelineFromBundle({
         break;
       } catch {
         // Continue search
+      }
+    }
+
+    if (!matchedImage) {
+      // Generate a solid fallback image so FFmpeg always has a valid input
+      const placeholderPath = path.join(assetsDir, `scene-${String(sceneNum).padStart(3, "0")}.png`);
+      try {
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        const execFileAsync = promisify(execFile);
+        const w = settings.width || 1920;
+        const h = settings.height || 1080;
+        await execFileAsync("ffmpeg", [
+          "-y",
+          "-f", "lavfi",
+          "-i", `color=c=0x181a24:s=${w}x${h}:d=1`,
+          "-vframes", "1",
+          placeholderPath,
+        ]);
+        matchedImage = placeholderPath;
+      } catch (err) {
+        console.warn(`Could not generate fallback image for scene ${sceneNum}:`, err);
       }
     }
 

@@ -17,14 +17,52 @@ function hasServerKey(...names: string[]): boolean {
 
 export const getAiProviderStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .handler(async () => ({
-    gemini: hasServerKey("GEMINI_API_KEY", "Gemini"),
-    openrouter: hasServerKey("OPENROUTER_API_KEY", "Openrouter"),
-    openai: hasServerKey("OPENAI_API_KEY", "Openai"),
-    ollama: Boolean(process.env["OLLAMA_BASE_URL"]?.trim()),
-    paidFallback: process.env["AI_ALLOW_PAID_FALLBACK"] === "true",
-    lovableImages: Boolean(process.env["LOVABLE_API_KEY"]?.trim()),
-  }));
+  .handler(async ({ context }) => {
+    let customKeys: any[] = [];
+    try {
+      const { data: userSettings } = await context.supabase
+        .from("user_settings")
+        .select("prefs")
+        .eq("user_id", context.userId)
+        .maybeSingle();
+      customKeys = ((userSettings?.prefs as any)?.custom_ai_keys ?? []) as any[];
+    } catch {
+      // Fallback if settings table query fails
+    }
+
+    const enabledCustom = customKeys.filter((k) => k.enabled !== false && k.apiKey?.trim());
+
+    return {
+      gemini: hasServerKey("GEMINI_API_KEY", "Gemini") || enabledCustom.some((k) => k.provider === "gemini"),
+      openrouter: hasServerKey("OPENROUTER_API_KEY", "Openrouter") || enabledCustom.some((k) => k.provider === "openrouter"),
+      openai: hasServerKey("OPENAI_API_KEY", "Openai") || enabledCustom.some((k) => k.provider === "openai"),
+      groq: enabledCustom.some((k) => k.provider === "groq"),
+      deepseek: enabledCustom.some((k) => k.provider === "deepseek"),
+      mistral: enabledCustom.some((k) => k.provider === "mistral"),
+      ollama: Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) || enabledCustom.some((k) => k.provider === "custom"),
+      paidFallback: process.env["AI_ALLOW_PAID_FALLBACK"] === "true",
+      lovableImages: Boolean(process.env["LOVABLE_API_KEY"]?.trim()),
+      customKeysCount: enabledCustom.length,
+      customProviders: enabledCustom.map((k) => k.label || `${k.provider} (${k.model})`),
+    };
+  });
+
+export const testAiKey = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        provider: z.enum(["groq", "gemini", "openrouter", "openai", "deepseek", "mistral", "custom"]),
+        model: z.string().min(1),
+        apiKey: z.string().min(1),
+        baseUrl: z.string().optional(),
+      })
+      .parse(d)
+  )
+  .handler(async ({ data }) => {
+    const { testAiProvider } = await import("@/lib/ai.server");
+    return await testAiProvider(data as any);
+  });
 
 /* ------------------------------ workspace ------------------------------ */
 

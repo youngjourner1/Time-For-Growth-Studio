@@ -17,6 +17,7 @@ import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
+import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
 import { Route as ApiPublicHooksPipelineTickRouteImport } from './routes/api/public/hooks/pipeline-tick'
 
@@ -59,6 +60,11 @@ const ApiGenerateImageRoute = ApiGenerateImageRouteImport.update({
   path: '/api/generate-image',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiRenderVideoRoute = ApiRenderVideoRouteImport.update({
+  id: '/api/render-video',
+  path: '/api/render-video',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedProjectsIdRoute = AuthenticatedProjectsIdRouteImport.update({
   id: '/projects/$id',
   path: '/projects/$id',
@@ -79,6 +85,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
 }
@@ -90,6 +97,7 @@ export interface FileRoutesByTo {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
 }
@@ -103,6 +111,7 @@ export interface FileRoutesById {
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/render-video': typeof ApiRenderVideoRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
 }
@@ -116,6 +125,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/api/generate-image'
+    | '/api/render-video'
     | '/projects/$id'
     | '/api/public/hooks/pipeline-tick'
   fileRoutesByTo: FileRoutesByTo
@@ -127,6 +137,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/api/generate-image'
+    | '/api/render-video'
     | '/projects/$id'
     | '/api/public/hooks/pipeline-tick'
   id:
@@ -139,6 +150,7 @@ export interface FileRouteTypes {
     | '/_authenticated/settings'
     | '/_authenticated/studio'
     | '/api/generate-image'
+    | '/api/render-video'
     | '/_authenticated/projects/$id'
     | '/api/public/hooks/pipeline-tick'
   fileRoutesById: FileRoutesById
@@ -148,6 +160,7 @@ export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AuthRoute: typeof AuthRoute
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
+  ApiRenderVideoRoute: typeof ApiRenderVideoRoute
   ApiPublicHooksPipelineTickRoute: typeof ApiPublicHooksPipelineTickRoute
 }
 
@@ -209,6 +222,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGenerateImageRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/render-video': {
+      id: '/api/render-video'
+      path: '/api/render-video'
+      fullPath: '/api/render-video'
+      preLoaderRoute: typeof ApiRenderVideoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/projects/$id': {
       id: '/_authenticated/projects/$id'
       path: '/projects/$id'
@@ -250,6 +270,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AuthRoute: AuthRoute,
   ApiGenerateImageRoute: ApiGenerateImageRoute,
+  ApiRenderVideoRoute: ApiRenderVideoRoute,
   ApiPublicHooksPipelineTickRoute: ApiPublicHooksPipelineTickRoute,
 }
 export const routeTree = rootRouteImport

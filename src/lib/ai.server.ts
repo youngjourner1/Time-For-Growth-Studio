@@ -5,14 +5,107 @@
  * Multiple keys per provider are supported via numbered suffixes or comma-separated values.
  * Transient errors retry with backoff, then move to the next configured provider.
  */
-type Provider = {
+export type CustomAiKeyConfig = {
+  id: string;
+  provider: "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom";
+  label?: string;
+  model: string;
+  apiKey: string;
+  baseUrl?: string;
+  enabled?: boolean;
+};
+
+export type Provider = {
   name: string;
   url: string;
   model: string;
-  key?: string;
+  key?: string | undefined;
   jsonMode: boolean;
-  extraBody?: Record<string, unknown>;
+  extraBody?: Record<string, unknown> | undefined;
 };
+
+export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
+  const p = config.provider;
+  const model = config.model?.trim() || "";
+  const key = config.apiKey?.trim();
+
+  switch (p) {
+    case "groq":
+      return {
+        name: `Groq (${model || "llama-3.3-70b-versatile"})`,
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        model: model || "llama-3.3-70b-versatile",
+        key,
+        jsonMode: true,
+      };
+    case "gemini":
+      return {
+        name: `Google Gemini (${model || "gemini-2.5-flash"})`,
+        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model: model || "gemini-2.5-flash",
+        key,
+        jsonMode: true,
+      };
+    case "openrouter":
+      return {
+        name: `OpenRouter (${model || "google/gemma-3-27b-it"})`,
+        url: "https://openrouter.ai/api/v1/chat/completions",
+        model: model || "google/gemma-3-27b-it",
+        key,
+        jsonMode: true,
+      };
+    case "openai":
+      return {
+        name: `OpenAI (${model || "gpt-4o-mini"})`,
+        url: "https://api.openai.com/v1/chat/completions",
+        model: model || "gpt-4o-mini",
+        key,
+        jsonMode: true,
+      };
+    case "deepseek":
+      return {
+        name: `DeepSeek (${model || "deepseek-chat"})`,
+        url: "https://api.deepseek.com/v1/chat/completions",
+        model: model || "deepseek-chat",
+        key,
+        jsonMode: true,
+      };
+    case "mistral":
+      return {
+        name: `Mistral AI (${model || "mistral-small-latest"})`,
+        url: "https://api.mistral.ai/v1/chat/completions",
+        model: model || "mistral-small-latest",
+        key,
+        jsonMode: true,
+      };
+    case "custom":
+    default:
+      return {
+        name: `Custom (${model})`,
+        url: (config.baseUrl?.trim() || "http://localhost:11434/v1/chat/completions").replace(/\/$/, ""),
+        model: model || "default",
+        key: key || undefined,
+        jsonMode: true,
+      };
+  }
+}
+
+export async function loadUserCustomProviders(supabase: any, userId: string): Promise<Provider[]> {
+  try {
+    const { data } = await supabase
+      .from("user_settings")
+      .select("prefs")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    const keys: CustomAiKeyConfig[] = (data?.prefs as any)?.custom_ai_keys ?? [];
+    return keys
+      .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
+      .map(createProviderFromConfig);
+  } catch {
+    return [];
+  }
+}
 
 export const CHAT_MODEL = "openai/gpt-6-astra";
 
@@ -42,8 +135,8 @@ function rotated<T>(items: T[]): T[] {
   return [...items.slice(start), ...items.slice(0, start)];
 }
 
-function providers(): Provider[] {
-  const list: Provider[] = [];
+export function providers(customProviders: Provider[] = []): Provider[] {
+  const list: Provider[] = [...customProviders];
   const geminiKeys = rotated(collectKeys("Gemini", "GEMINI_API_KEY"));
   const openrouterKeys = rotated(collectKeys("Openrouter", "OPENROUTER_API_KEY"));
   const openaiKeys = rotated(collectKeys("Openai", "OPENAI_API_KEY"));
@@ -296,19 +389,52 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const transient = (e: unknown) =>
   !(e instanceof HttpError) || e.status === 429 || e.status >= 500;
 
+export async function testAiProvider(config: CustomAiKeyConfig): Promise<{
+  success: boolean;
+  latencyMs?: number;
+  error?: string;
+}> {
+  try {
+    const provider = createProviderFromConfig(config);
+    const start = Date.now();
+    const system = "You are an API connection tester. Reply with valid JSON only.";
+    const text = await callOnce(provider, system, 'Return {"status":"ok"}');
+    const parsed = extractJson(text);
+    const latencyMs = Date.now() - start;
+    if (parsed && typeof parsed === "object") {
+      return { success: true, latencyMs };
+    }
+    return { success: true, latencyMs };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Connection failed.",
+    };
+  }
+}
+
 export async function callJson<T>(args: {
   instructions: string;
   input: string;
-  schemaName: string;
+  schemaName?: string;
   schema: Record<string, unknown>;
   effort?: "low" | "medium" | "high";
+  customProviders?: Provider[];
+  userId?: string;
+  supabase?: any;
   onProvider?: (provider: { name: string; model: string }) => void;
 }): Promise<T> {
   const system = `${args.instructions}\n\nRespond with ONLY a single valid JSON object matching this shape (no markdown, no code fences, no commentary):\n${JSON.stringify(args.schema)}`;
   let lastError: unknown = null;
   const providerFailures: string[] = [];
 
-  for (const p of providers()) {
+  let customList = args.customProviders ?? [];
+  if (customList.length === 0 && args.userId && args.supabase) {
+    customList = await loadUserCustomProviders(args.supabase, args.userId);
+  }
+  const allProviders = providers(customList);
+
+  for (const p of allProviders) {
     const attempts = p.name.startsWith("OpenRouter") ? 1 : 3;
     let providerError: unknown = null;
     for (let i = 0; i < attempts; i++) {

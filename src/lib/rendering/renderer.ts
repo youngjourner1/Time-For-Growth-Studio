@@ -106,8 +106,9 @@ export async function renderSceneChunk({
     const isPortrait = height > width;
     const fontSize = isPortrait ? Math.round(width * 0.045) : Math.round(height * 0.042);
     const bottomMargin = isPortrait ? Math.round(height * 0.16) : Math.round(height * 0.08);
+    const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
 
-    const drawTextFilter = `drawtext=text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
+    const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
     filterChain += `,${drawTextFilter}`;
   }
 

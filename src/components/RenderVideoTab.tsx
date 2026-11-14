@@ -1,0 +1,766 @@
+import { useState, useEffect, useRef } from "react";
+import {
+  Film,
+  Upload,
+  Music,
+  CheckCircle2,
+  AlertCircle,
+  Video,
+  Loader2,
+  Download,
+  RefreshCw,
+  Check,
+  Trash2,
+  Play,
+  Sliders,
+  Sparkles,
+} from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+
+type Scene = {
+  id: string;
+  scene_number: number;
+  narration?: string | null;
+  duration_seconds?: number | null;
+  image_url?: string | null;
+  camera?: string | null;
+  image_prompt?: string | null;
+};
+
+type RenderJob = {
+  id: string;
+  projectId: string;
+  projectTitle: string;
+  status:
+    | "queued"
+    | "preparing"
+    | "rendering"
+    | "mixing_audio"
+    | "concatenating"
+    | "validating"
+    | "completed"
+    | "failed"
+    | "cancelled";
+  progressPercent: number;
+  stageMessage: string;
+  currentScene?: number;
+  totalScenes?: number;
+  outputVideoPath?: string;
+  error?: string;
+  createdAt: string;
+  finishedAt?: string;
+  qualityReport?: {
+    status: "PASS" | "WARN" | "FAIL";
+    findings: string[];
+    duration?: number;
+    width?: number;
+    height?: number;
+    hasAudio?: boolean;
+  };
+};
+
+export function RenderVideoTab({
+  projectId,
+  projectTitle,
+  scenes,
+  isShort,
+}: {
+  projectId: string;
+  projectTitle: string;
+  scenes: Scene[];
+  isShort: boolean;
+}) {
+  // Voiceover state
+  const [voiceoverFile, setVoiceoverFile] = useState<File | null>(null);
+  const [voiceoverUrl, setVoiceoverUrl] = useState<string | null>(null);
+  const [voiceoverDuration, setVoiceoverDuration] = useState<number | null>(null);
+
+  // Background music state
+  const [musicFile, setMusicFile] = useState<File | null>(null);
+  const [musicUrl, setMusicUrl] = useState<string | null>(null);
+
+  // Custom scene images uploaded by user (keyed by scene_number)
+  const [customImages, setCustomImages] = useState<
+    Record<number, { file: File; previewUrl: string }>
+  >({});
+
+  // Render settings
+  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">(
+    isShort ? "9:16" : "16:9"
+  );
+  const [burnCaptions, setBurnCaptions] = useState(true);
+  const [qualityPreset, setQualityPreset] = useState<"fast" | "medium">("fast");
+
+  // Job and rendering execution state
+  const [activeJob, setActiveJob] = useState<RenderJob | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [recentJobs, setRecentJobs] = useState<RenderJob[]>([]);
+
+  // Polling ref for cleanup
+  const pollTimerRef = useRef<number | null>(null);
+
+  // Load recent jobs on mount
+  useEffect(() => {
+    fetchRecentJobs();
+    return () => {
+      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+    };
+  }, [projectId]);
+
+  const fetchRecentJobs = async () => {
+    try {
+      const res = await fetch(`/api/render-video?action=list&projectId=${projectId}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.jobs && Array.isArray(data.jobs)) {
+          setRecentJobs(data.jobs);
+          // If a job is currently in progress, track it
+          const inProgress = data.jobs.find(
+            (j: RenderJob) =>
+              j.status !== "completed" && j.status !== "failed" && j.status !== "cancelled"
+          );
+          if (inProgress && !activeJob) {
+            setActiveJob(inProgress);
+            startPolling(inProgress.id);
+          }
+        }
+      }
+    } catch {
+      // Ignore background fetch error
+    }
+  };
+
+  const startPolling = (jobId: string) => {
+    if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const res = await fetch(`/api/render-video?action=status&jobId=${jobId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.job) {
+          setActiveJob(data.job);
+          if (
+            data.job.status === "completed" ||
+            data.job.status === "failed" ||
+            data.job.status === "cancelled"
+          ) {
+            if (pollTimerRef.current) {
+              window.clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            fetchRecentJobs();
+          }
+        }
+      } catch {
+        // Polling retry on next interval
+      }
+    }, 1500);
+  };
+
+  // Handle voiceover file change
+  const handleVoiceoverChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
+    const url = URL.createObjectURL(file);
+    setVoiceoverFile(file);
+    setVoiceoverUrl(url);
+
+    // Read audio duration
+    const audio = new Audio();
+    audio.src = url;
+    audio.onloadedmetadata = () => {
+      setVoiceoverDuration(audio.duration);
+    };
+  };
+
+  const removeVoiceover = () => {
+    if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
+    setVoiceoverFile(null);
+    setVoiceoverUrl(null);
+    setVoiceoverDuration(null);
+  };
+
+  // Handle background music file change
+  const handleMusicChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (musicUrl) URL.revokeObjectURL(musicUrl);
+    const url = URL.createObjectURL(file);
+    setMusicFile(file);
+    setMusicUrl(url);
+  };
+
+  const removeMusic = () => {
+    if (musicUrl) URL.revokeObjectURL(musicUrl);
+    setMusicFile(null);
+    setMusicUrl(null);
+  };
+
+  // Handle custom image upload for a single scene
+  const handleSceneImageChange = (sceneNumber: number, file: File) => {
+    const current = customImages[sceneNumber];
+    if (current) URL.revokeObjectURL(current.previewUrl);
+
+    const previewUrl = URL.createObjectURL(file);
+    setCustomImages((prev) => ({
+      ...prev,
+      [sceneNumber]: { file, previewUrl },
+    }));
+  };
+
+  // Handle bulk scene images upload
+  const handleBulkImagesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const fileList = Array.from(files);
+    const updated: Record<number, { file: File; previewUrl: string }> = { ...customImages };
+
+    fileList.forEach((file, index) => {
+      // Try to match by filename like "scene-01", "scene-2", "scene_3", "1.png"
+      const match = file.name.match(/(?:scene[_-]?)?(\d+)/i);
+      let sceneNum: number;
+      if (match && match[1]) {
+        sceneNum = parseInt(match[1], 10);
+      } else {
+        sceneNum = index + 1;
+      }
+
+      if (sceneNum >= 1 && sceneNum <= scenes.length) {
+        const existing = updated[sceneNum];
+        if (existing) URL.revokeObjectURL(existing.previewUrl);
+        updated[sceneNum] = {
+          file,
+          previewUrl: URL.createObjectURL(file),
+        };
+      }
+    });
+
+    setCustomImages(updated);
+  };
+
+  // Submit and start the rendering process
+  const handleStartRender = async () => {
+    setSubmitError(null);
+    setIsSubmitting(true);
+
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !sessionData.session?.access_token) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      const formData = new FormData();
+      formData.append("projectId", projectId);
+      formData.append("aspectRatio", aspectRatio);
+      formData.append("burnCaptions", String(burnCaptions));
+      formData.append("qualityPreset", qualityPreset);
+
+      if (voiceoverFile) {
+        formData.append("voiceover", voiceoverFile);
+      }
+
+      if (musicFile) {
+        formData.append("music", musicFile);
+      }
+
+      // Append custom scene images
+      Object.entries(customImages).forEach(([sceneNum, item]) => {
+        formData.append(`scene_image_${sceneNum}`, item.file);
+      });
+
+      const response = await fetch("/api/render-video", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+        },
+        body: formData,
+      });
+
+      const result = await response.json().catch(() => null);
+
+      if (!response.ok || !result?.ok) {
+        throw new Error(result?.error || "Failed to start rendering process.");
+      }
+
+      // Initial active job setup and start polling
+      setActiveJob({
+        id: result.jobId,
+        projectId,
+        projectTitle,
+        status: "preparing",
+        progressPercent: 5,
+        stageMessage: "Starting video render pipeline...",
+        createdAt: new Date().toISOString(),
+      });
+
+      startPolling(result.jobId);
+    } catch (err) {
+      setSubmitError((err as Error).message || "An error occurred while launching render.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const imagesCount = scenes.filter(
+    (s) => customImages[s.scene_number] || (s.image_url && s.image_url.trim())
+  ).length;
+
+  return (
+    <div className="mt-6 grid gap-6">
+      {/* Overview Banner */}
+      <div className="rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-lg font-semibold flex items-center gap-2">
+              <Film className="h-5 w-5 text-primary" />
+              Automated Video Rendering Studio
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Provide your scene images and voiceover audio. The system will align durations, apply
+              Ken Burns camera motion, burn captions, mix audio, and render a final MP4 video with
+              FFmpeg.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold">
+              {imagesCount}/{scenes.length} Scenes Imaged
+            </span>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                voiceoverFile ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"
+              }`}
+            >
+              {voiceoverFile
+                ? `Voiceover Ready (${Math.round(voiceoverDuration ?? 0)}s)`
+                : "Voiceover Optional"}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {submitError && (
+        <div className="flex items-center gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{submitError}</span>
+        </div>
+      )}
+
+      {/* Render Active Job / Player Section */}
+      {activeJob && (
+        <div className="rounded-xl border border-primary/30 bg-primary/5 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Video className="h-4 w-4 text-primary" />
+              Render Job: {activeJob.id}
+            </h3>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${
+                activeJob.status === "completed"
+                  ? "bg-emerald-500/20 text-emerald-400"
+                  : activeJob.status === "failed"
+                  ? "bg-destructive/20 text-destructive"
+                  : "bg-primary/20 text-primary animate-pulse"
+              }`}
+            >
+              {activeJob.status.replace("_", " ")}
+            </span>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="mt-4">
+            <div className="flex items-center justify-between text-xs text-muted-foreground mb-1">
+              <span>{activeJob.stageMessage}</span>
+              <span className="font-semibold text-foreground">{activeJob.progressPercent}%</span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                className="h-full bg-primary transition-all duration-300"
+                style={{ width: `${Math.max(activeJob.progressPercent, 5)}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Video Preview when completed */}
+          {activeJob.status === "completed" && (
+            <div className="mt-5 space-y-4">
+              <div className="overflow-hidden rounded-lg border border-border bg-black shadow-lg">
+                <video
+                  controls
+                  className="w-full max-h-[460px] mx-auto"
+                  src={`/api/render-video?jobId=${activeJob.id}&action=stream`}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="text-xs text-muted-foreground">
+                  Saved on your computer at:{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 text-foreground font-mono">
+                    {activeJob.outputVideoPath}
+                  </code>
+                </div>
+                <a
+                  href={`/api/render-video?jobId=${activeJob.id}&action=download`}
+                  download
+                  className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow hover:bg-primary/90"
+                >
+                  <Download className="h-4 w-4" /> Download Final Video (.mp4)
+                </a>
+              </div>
+            </div>
+          )}
+
+          {activeJob.status === "failed" && (
+            <div className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+              <strong>Rendering Failed:</strong> {activeJob.error || activeJob.stageMessage}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Grid: Inputs & Configuration */}
+      <div className="grid gap-6 md:grid-cols-2">
+        {/* Step 1: Voiceover Audio Upload */}
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
+                1
+              </span>
+              Voiceover Audio File
+            </h3>
+            {voiceoverFile && (
+              <button
+                type="button"
+                onClick={removeVoiceover}
+                className="text-xs text-muted-foreground hover:text-destructive flex items-center gap-1"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Remove
+              </button>
+            )}
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            Upload your spoken narration audio. Scene images will automatically be timed and aligned to
+            your voice!
+          </p>
+
+          {!voiceoverFile ? (
+            <label className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-border p-6 text-center hover:border-primary/50 cursor-pointer transition-colors bg-accent/20">
+              <Upload className="h-8 w-8 text-muted-foreground mb-2" />
+              <span className="text-sm font-semibold">Select voiceover audio file</span>
+              <span className="text-xs text-muted-foreground mt-1">
+                Supports MP3, WAV, M4A, AAC, OGG
+              </span>
+              <input
+                type="file"
+                accept="audio/*"
+                onChange={handleVoiceoverChange}
+                className="hidden"
+              />
+            </label>
+          ) : (
+            <div className="rounded-lg border border-border bg-background p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold truncate max-w-[220px]">
+                  {voiceoverFile.name}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {(voiceoverFile.size / (1024 * 1024)).toFixed(2)} MB
+                </span>
+              </div>
+              {voiceoverUrl && (
+                <audio controls src={voiceoverUrl} className="w-full h-8" />
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Step 2: Background Music & Render Settings */}
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
+            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
+              2
+            </span>
+            Music & Render Settings
+          </h3>
+
+          <div className="space-y-4 pt-1">
+            {/* Optional Background Music */}
+            <div>
+              <div className="flex items-center justify-between text-xs mb-1">
+                <span className="font-semibold flex items-center gap-1">
+                  <Music className="h-3.5 w-3.5 text-muted-foreground" /> Background Music (Optional)
+                </span>
+                {musicFile && (
+                  <button
+                    type="button"
+                    onClick={removeMusic}
+                    className="text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              {!musicFile ? (
+                <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors">
+                  <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Upload background track</span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={handleMusicChange}
+                    className="hidden"
+                  />
+                </label>
+              ) : (
+                <div className="rounded-md border border-border p-2 text-xs flex items-center justify-between">
+                  <span className="truncate max-w-[200px]">{musicFile.name}</span>
+                  <span className="text-muted-foreground">Volume auto-ducked</span>
+                </div>
+              )}
+            </div>
+
+            {/* Aspect Ratio Selector */}
+            <div>
+              <label className="text-xs font-semibold block mb-1 flex items-center gap-1">
+                <Sliders className="h-3.5 w-3.5 text-muted-foreground" /> Aspect Ratio
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAspectRatio("16:9")}
+                  className={`rounded-md border py-2 text-xs font-semibold ${
+                    aspectRatio === "16:9"
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border text-muted-foreground hover:bg-accent"
+                  }`}
+                >
+                  16:9 Landscape (YouTube)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAspectRatio("9:16")}
+                  className={`rounded-md border py-2 text-xs font-semibold ${
+                    aspectRatio === "9:16"
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border text-muted-foreground hover:bg-accent"
+                  }`}
+                >
+                  9:16 Vertical (Shorts/Reels)
+                </button>
+              </div>
+            </div>
+
+            {/* Captions Toggle & Quality */}
+            <div className="flex items-center justify-between pt-1">
+              <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={burnCaptions}
+                  onChange={(e) => setBurnCaptions(e.target.checked)}
+                  className="rounded border-border h-4 w-4 text-primary focus:ring-primary"
+                />
+                <span className="font-semibold">Burn Captions on Video</span>
+              </label>
+
+              <select
+                value={qualityPreset}
+                onChange={(e) => setQualityPreset(e.target.value as any)}
+                className="rounded-md border border-border bg-background px-2 py-1 text-xs"
+              >
+                <option value="fast">Fast Render</option>
+                <option value="medium">High Quality</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Step 3: Scene Images Review & Custom Uploads */}
+      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground flex items-center gap-2">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
+                3
+              </span>
+              Scene Images ({scenes.length} Scenes)
+            </h3>
+            <p className="text-xs text-muted-foreground mt-1">
+              Use generated storyboard images or upload your own custom scene images from your computer.
+            </p>
+          </div>
+
+          {/* Bulk Images Upload */}
+          <label className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors shadow-sm">
+            <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Upload Multiple Scene Images</span>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleBulkImagesChange}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        {/* Scene Cards Grid */}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {scenes.map((s) => {
+            const custom = customImages[s.scene_number];
+            const activeImage = custom?.previewUrl || s.image_url;
+
+            return (
+              <div
+                key={s.id}
+                className="rounded-lg border border-border bg-background p-3 flex flex-col justify-between space-y-2"
+              >
+                {/* Scene Header */}
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-muted-foreground">
+                    Scene {String(s.scene_number).padStart(2, "0")}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      custom
+                        ? "bg-purple-500/15 text-purple-400"
+                        : s.image_url
+                        ? "bg-emerald-500/15 text-emerald-400"
+                        : "bg-amber-500/15 text-amber-500"
+                    }`}
+                  >
+                    {custom ? "Custom" : s.image_url ? "Generated" : "Missing Image"}
+                  </span>
+                </div>
+
+                {/* Image Preview Box */}
+                <div className="relative aspect-video w-full overflow-hidden rounded-md border border-border bg-muted/40 flex items-center justify-center">
+                  {activeImage ? (
+                    <img
+                      src={activeImage}
+                      alt={`Scene ${s.scene_number}`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="text-center p-2 text-muted-foreground">
+                      <Film className="h-6 w-6 mx-auto mb-1 opacity-40" />
+                      <span className="text-[10px]">No image yet</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Narration Preview */}
+                <p className="text-[11px] text-muted-foreground line-clamp-2">
+                  {s.narration || "No narration"}
+                </p>
+
+                {/* Upload Button */}
+                <label className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border py-1.5 text-[11px] font-semibold hover:bg-accent cursor-pointer transition-colors">
+                  <Upload className="h-3 w-3" />
+                  <span>{activeImage ? "Replace Image" : "Upload Image"}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleSceneImageChange(s.scene_number, f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Primary Action Button */}
+      <div className="flex flex-col items-center justify-center gap-3 pt-2">
+        <button
+          type="button"
+          disabled={isSubmitting || activeJob?.status === "rendering" || activeJob?.status === "preparing"}
+          onClick={handleStartRender}
+          className="inline-flex items-center gap-2 rounded-xl bg-primary px-8 py-3.5 text-sm font-bold text-primary-foreground shadow-lg hover:bg-primary/90 disabled:opacity-50 transition-all cursor-pointer"
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Preparing Video Pipeline...</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-4 w-4" />
+              <span>Render Video with FFmpeg</span>
+            </>
+          )}
+        </button>
+        <p className="text-xs text-muted-foreground">
+          Uses local FFmpeg to compile scenes, camera motion, captions, and audio sync.
+        </p>
+      </div>
+
+      {/* Recent Renders History */}
+      {recentJobs.length > 0 && (
+        <div className="rounded-xl border border-border bg-card p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+              Previous Renders For This Project
+            </h3>
+            <button
+              type="button"
+              onClick={fetchRecentJobs}
+              className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
+            >
+              <RefreshCw className="h-3 w-3" /> Refresh
+            </button>
+          </div>
+
+          <div className="divide-y divide-border">
+            {recentJobs.map((job) => (
+              <div
+                key={job.id}
+                className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <span className="font-semibold block">{job.id}</span>
+                  <span className="text-muted-foreground text-[11px]">
+                    {new Date(job.createdAt).toLocaleString()} · {job.totalScenes ?? 0} scenes
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      job.status === "completed"
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : job.status === "failed"
+                        ? "bg-destructive/20 text-destructive"
+                        : "bg-primary/20 text-primary"
+                    }`}
+                  >
+                    {job.status}
+                  </span>
+                  {job.status === "completed" && (
+                    <a
+                      href={`/api/render-video?jobId=${job.id}&action=download`}
+                      download
+                      className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs font-medium hover:bg-accent"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Download MP4
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -212,6 +212,8 @@ export async function runFoundationCore({ context, data }: { context: CoreCtx; d
   let out = savedPipeline.foundation_payload as FoundationPayload | undefined;
   if (!out || !Array.isArray(out.outline) || !out.outline.length) {
     out = await callJson<FoundationPayload>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: brand(ctx),
       input: `Topic: "${ctx.project.topic}". Target length: ${minutes} minutes${
         ctx.project.content_pillar ? `. Content pillar: ${ctx.project.content_pillar}` : ""
@@ -378,6 +380,8 @@ export async function runScriptSectionCore({ context, data }: { context: CoreCtx
     const target = Math.round(totalWords / outline.length);
     const previousTail = (script.body ?? "").split(/\s+/).slice(-90).join(" ");
     const out = await callJson<{ text: string }>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${brand(ctx)} You write spoken narration only: no headings, no stage directions, no speaker labels, no markdown.`,
       input: `Video title: "${ctx.project.title}". Angle: ${research?.angle ?? ""}. Audience problem: ${
         research?.audience_problem ?? ""
@@ -472,6 +476,8 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
   let claims = cached?.claims as ClaimCheck[] | undefined;
   if (!Array.isArray(claims)) {
     const out = await callJson<{ claims: ClaimCheck[] }>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions:
         "You are a careful fact-check triage assistant for educational YouTube scripts. Separate fact from opinion. This environment does not provide live web search or source retrieval. Therefore NEVER label any externally verifiable factual claim VERIFIED. Use NEEDS_REVIEW when a claim is plausible but requires source confirmation, SOURCE_NEEDED when evidence is required, UNSUPPORTED when the script gives no basis or appears to make a dubious assertion, and OPINION for subjective advice. Never invent a source URL or pretend you opened a source.",
       input: `Review this narration and list every claim a viewer could challenge. For each, set status to exactly one of VERIFIED, NEEDS_REVIEW, UNSUPPORTED, OPINION or SOURCE_NEEDED, add a short note explaining the judgement, and include a source only if one is explicitly present in the supplied script (otherwise use an empty string). Ignore ordinary storytelling and advice framed as opinion unless it sounds like a factual or scientific assertion. Return at most 15 claims. Do not claim independent verification because no source retrieval tool is available.\n\n${script.body.slice(0, 20000)}`,
@@ -629,7 +635,9 @@ export async function runStoryboardChunkCore({ context, data }: { context: CoreC
   let sceneDrafts = cached?.scenes as SceneDraft[] | undefined;
   if (!Array.isArray(sceneDrafts)) {
     const out = await callJson<{ scenes: SceneDraft[] }>({
-    instructions: `${visualBrand(ctx)} You are a visual director. For every moment you ask: what should the viewer SEE while hearing exactly this narration? Never illustrate a paragraph generically. Start a new scene whenever the idea, emotion, action, environment, metaphor or narrative beat changes. Vary camera angles and emotions constantly — never repeat the same framing twice in a row and never make every scene happy.`,
+      userId: context.userId,
+      supabase: context.supabase,
+      instructions: `${visualBrand(ctx)} You are a visual director. For every moment you ask: what should the viewer SEE while hearing exactly this narration? Never illustrate a paragraph generically. Start a new scene whenever the idea, emotion, action, environment, metaphor or narrative beat changes. Vary camera angles and emotions constantly — never repeat the same framing twice in a row and never make every scene happy.`,
     input: `Video: "${ctx.project.title}". Split this part of the narration into scenes. Keep the narration words EXACTLY as written, just divided across scenes in order (every word must appear once, in order, across the scenes). Aim for one scene per 4-8 spoken seconds.
 For each scene give: narration slice, visual goal, character action, emotion, environment, camera angle (pick from wide, medium, close-up, extreme close-up, full body, side profile, three-quarter, over-the-shoulder, top-down, low angle, high angle, environmental, silhouette), composition (centered, rule of thirds, negative space...), lighting, visual metaphor (or empty string when the scene is literal), props, and a detailed image prompt.
 The image prompt must fully describe the finished frame: the character's canonical look, pose, facial expression, body language, environment, props, action, metaphor, camera angle, composition, lighting, mood, background and spatial relationships, in the channel's visual style, 16:9. Never write a vague prompt like "JAY studying". Invent fresh original metaphors instead of reusing tired ones.
@@ -810,7 +818,9 @@ export async function runMetadataCore({ context, data }: { context: CoreCtx; dat
   let out = cached?.output as MetadataOutput | undefined;
   if (!out) {
     out = await callJson<MetadataOutput>({
-    instructions: `${brand(ctx)} You write YouTube packaging that is accurate to the actual script. Titles are curiosity-driven but never misleading. Description style: ${
+      userId: context.userId,
+      supabase: context.supabase,
+      instructions: `${brand(ctx)} You write YouTube packaging that is accurate to the actual script. Titles are curiosity-driven but never misleading. Description style: ${
       ctx.dna.description_style ?? "natural and accurate"
     }. Title style: ${ctx.dna.title_style ?? "clear and honest"}.`,
     input: `Topic: "${ctx.project.topic}". Angle: ${research?.angle ?? ""}. Audience: ${
@@ -940,6 +950,8 @@ export async function runShortsCore({ context, data }: { context: CoreCtx; data:
   let usedProvider: { name: string; model: string } | undefined;
   if (!output?.shorts?.length) {
     output = await callJson<{ shorts: ShortVideoPackage[] }>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are a short-form video producer. Create original vertical-video spin-offs from the user's long-form script. Do not simply cut off the long script. Each short must make sense alone, deliver one complete useful/emotional idea, and use a strong first-second hook. The recurring character must retain the canonical appearance described in the visual DNA. Prompts are for external image/video tools; do not generate images or audio.`,
       input: `Create EXACTLY 3 distinct short-form videos derived from this long-form video.
 Long-form topic: ${ctx.project.topic}
@@ -1124,6 +1136,8 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
   let out = cached?.output as QCOutput | undefined;
   if (!out) {
     out = await callJson<QCOutput>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are the final quality controller. Be honest and specific. This app has no live source retrieval, so do not claim that factual claims have been independently verified.`,
       input: `Check this project and report. Areas to judge: topic relevance, script quality, factual claims, originality, audience fit, character consistency across prompts, visual DNA, scene/narration match, camera variety, emotional variety, unwanted text or watermarks in prompts, title relevance, description accuracy, tag relevance, hashtag relevance, chapter accuracy, pinned comment relevance, and completeness of all three short-form packages.
 Set overall status to READY_FOR_CAPCUT or NEEDS_ATTENTION. For each finding use verdict PASS, WARN or FAIL and a short, specific note. Treat any claim flagged UNSUPPORTED or SOURCE_NEEDED as a blocker. Treat NEEDS_REVIEW as a warning, not as verified fact.
@@ -1329,6 +1343,8 @@ export async function suggestTitlesCore({ context, data }: { context: CoreCtx; d
   const ctx = { project: { instructions: null }, channel, character: null, dna: (channel.dna ?? {}) as any };
   let usedProvider: { name: string; model: string } | undefined;
   const out = await callJson<{ ideas: { title: string; angle: string; hook: string }[] }>({
+    userId: context.userId,
+    supabase: context.supabase,
     instructions: brand(ctx as any),
     input: `Suggest 8 original YouTube video title ideas built for high viewer retention${
       data.pillar ? ` in the "${data.pillar}" pillar` : ""
