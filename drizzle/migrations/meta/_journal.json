@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1789638249698,
+      "tag": "0000_production_factory_core",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1791505881470,
+      "tag": "0001_project_background_runner",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1792163338196,
+      "tag": "0002_pipeline_security_reliability",
+      "breakpoints": true
+    }
+  ]
+}
