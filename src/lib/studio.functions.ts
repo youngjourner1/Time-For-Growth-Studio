@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import type { Json } from "@/integrations/supabase/types";
 import { z } from "zod";
 
 const Id = z.object({ id: z.string().uuid() });
@@ -8,13 +9,13 @@ function fail(message: string, error: { message: string } | null) {
   if (error) throw new Error(`${message}: ${error.message}`);
 }
 
-function publicSettings(value: unknown): Record<string, unknown> {
+function publicSettings(value: unknown): Record<string, Json> {
   if (value == null) return { custom_ai_keys: [] };
   if (typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Saved settings have an invalid format.");
   }
 
-  const prefs = { ...(value as Record<string, unknown>) };
+  const prefs = { ...(value as Record<string, Json>) };
   const keys = prefs["custom_ai_keys"];
   if (keys === undefined) {
     prefs["custom_ai_keys"] = [];
@@ -26,11 +27,11 @@ function publicSettings(value: unknown): Record<string, unknown> {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
       throw new Error("A saved AI provider key is invalid.");
     }
-    const { apiKey, ...metadata } = item as Record<string, unknown>;
+    const { apiKey, ...metadata } = item as Record<string, Json>;
     return {
       ...metadata,
       keyConfigured: typeof apiKey === "string" && Boolean(apiKey.trim()),
-    };
+    } as Json;
   });
   return prefs;
 }
@@ -38,7 +39,9 @@ function publicSettings(value: unknown): Record<string, unknown> {
 function hasServerKey(...names: string[]): boolean {
   return names.some((name) => {
     if (process.env[name]?.trim()) return true;
-    return Array.from({ length: 9 }, (_, index) => process.env[`${name}_${index + 2}`]?.trim()).some(Boolean);
+    return Array.from({ length: 9 }, (_, index) =>
+      process.env[`${name}_${index + 2}`]?.trim(),
+    ).some(Boolean);
   });
 }
 
@@ -63,15 +66,21 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
       process.env["AI_DISABLE_PAID_FALLBACK"] !== "true";
 
     return {
-      gemini: hasServerKey("GEMINI_API_KEY", "Gemini") || enabledCustom.some((k) => k.provider === "gemini"),
-      openrouter: hasServerKey("OPENROUTER_API_KEY", "Openrouter") || enabledCustom.some((k) => k.provider === "openrouter"),
+      gemini:
+        hasServerKey("GEMINI_API_KEY", "Gemini") ||
+        enabledCustom.some((k) => k.provider === "gemini"),
+      openrouter:
+        hasServerKey("OPENROUTER_API_KEY", "Openrouter") ||
+        enabledCustom.some((k) => k.provider === "openrouter"),
       openai:
         (paidFallback && hasServerKey("OPENAI_API_KEY", "Openai")) ||
         enabledCustom.some((k) => k.provider === "openai"),
       groq: enabledCustom.some((k) => k.provider === "groq"),
       deepseek: enabledCustom.some((k) => k.provider === "deepseek"),
       mistral: enabledCustom.some((k) => k.provider === "mistral"),
-      ollama: Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) || enabledCustom.some((k) => k.provider === "custom"),
+      ollama:
+        Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) ||
+        enabledCustom.some((k) => k.provider === "custom"),
       paidFallback,
       lovableImages: Boolean(process.env["LOVABLE_API_KEY"]?.trim()),
       customKeysCount: enabledCustom.length,
@@ -84,12 +93,20 @@ export const testAiKey = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
-        provider: z.enum(["groq", "gemini", "openrouter", "openai", "deepseek", "mistral", "custom"]),
+        provider: z.enum([
+          "groq",
+          "gemini",
+          "openrouter",
+          "openai",
+          "deepseek",
+          "mistral",
+          "custom",
+        ]),
         model: z.string().min(1),
         apiKey: z.string(),
         baseUrl: z.string().optional(),
       })
-      .parse(d)
+      .parse(d),
   )
   .handler(async ({ data }) => {
     const { testAiProvider } = await import("@/lib/ai.server");
@@ -191,10 +208,19 @@ export const createStarterWorkspace = createServerFn({ method: "POST" })
           is_default: true,
           dna: {
             target_audience: "Teenagers and young adults (13-25)",
-            content_pillars: ["mindset", "discipline", "habits", "productivity", "studying", "confidence"],
+            content_pillars: [
+              "mindset",
+              "discipline",
+              "habits",
+              "productivity",
+              "studying",
+              "confidence",
+            ],
             tone: ["calm", "motivational", "relatable", "practical"],
-            storytelling_style: "Story-led teaching: hook, problem, story, insight, practical steps, emotional payoff",
-            visual_style: "Minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition",
+            storytelling_style:
+              "Story-led teaching: hook, problem, story, insight, practical steps, emotional payoff",
+            visual_style:
+              "Minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition",
             default_aspect_ratio: "16:9",
             default_resolution: "1920x1080",
           },
@@ -219,8 +245,10 @@ export const createStarterWorkspace = createServerFn({ method: "POST" })
         channel_id: channelId,
         name: "JAY",
         description: "Recurring minimalist 2D hand-drawn protagonist representing the audience.",
-        canonical_prompt: "JAY, a minimalist 2D hand-drawn cartoon character with a large simple round off-white head, exactly three short black hair strands, small black oval eyes, simple expressive mouth, thin limbs, plain black T-shirt, loose blue knee-length shorts, white low-top sneakers, clean smooth black outlines, flat 2D with minimal soft shading.",
-        negative_prompt: "photorealistic, 3D render, anime, different hairstyle, different clothing, extra limbs, malformed hands, distorted face, duplicate character, text, captions, logo, watermark, cluttered background, inconsistent art style",
+        canonical_prompt:
+          "JAY, a minimalist 2D hand-drawn cartoon character with a large simple round off-white head, exactly three short black hair strands, small black oval eyes, simple expressive mouth, thin limbs, plain black T-shirt, loose blue knee-length shorts, white low-top sneakers, clean smooth black outlines, flat 2D with minimal soft shading.",
+        negative_prompt:
+          "photorealistic, 3D render, anime, different hairstyle, different clothing, extra limbs, malformed hands, distorted face, duplicate character, text, captions, logo, watermark, cluttered background, inconsistent art style",
         is_default: true,
         spec: {
           art_style: "minimalist 2D hand-drawn storytelling illustration",
@@ -258,16 +286,58 @@ export const addLegacyTimeForGrowthChannel = createServerFn({ method: "POST" })
           is_default: false,
           dna: {
             target_audience: "Teenagers and young adults (13-25)",
-            audience_problems: ["procrastination", "low motivation", "poor sleep", "phone distraction", "feeling behind", "no study system", "low confidence", "money stress"],
-            content_pillars: ["mindset", "discipline", "habits", "productivity", "studying", "confidence", "social skills", "health", "sleep", "financial literacy", "routines", "goal setting", "time management", "procrastination", "focus", "consistency"],
-            tone: ["calm", "motivational", "relatable", "intelligent", "practical", "emotional when appropriate", "occasionally humorous"],
-            storytelling_style: "Story-led teaching: hook, problem, story, insight, practical steps, emotional payoff",
-            visual_style: "Minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition",
+            audience_problems: [
+              "procrastination",
+              "low motivation",
+              "poor sleep",
+              "phone distraction",
+              "feeling behind",
+              "no study system",
+              "low confidence",
+              "money stress",
+            ],
+            content_pillars: [
+              "mindset",
+              "discipline",
+              "habits",
+              "productivity",
+              "studying",
+              "confidence",
+              "social skills",
+              "health",
+              "sleep",
+              "financial literacy",
+              "routines",
+              "goal setting",
+              "time management",
+              "procrastination",
+              "focus",
+              "consistency",
+            ],
+            tone: [
+              "calm",
+              "motivational",
+              "relatable",
+              "intelligent",
+              "practical",
+              "emotional when appropriate",
+              "occasionally humorous",
+            ],
+            storytelling_style:
+              "Story-led teaching: hook, problem, story, insight, practical steps, emotional payoff",
+            visual_style:
+              "Minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition",
             title_style: "Clear, curiosity-driven, honest, no misleading clickbait",
-            description_style: "Natural, accurate, keyword-aware without stuffing, ends with a genuine CTA",
+            description_style:
+              "Natural, accurate, keyword-aware without stuffing, ends with a genuine CTA",
             cta_style: "Calm invitation to subscribe and apply one idea today",
             banned_topics: ["fake statistics", "medical advice", "get-rich-quick claims"],
-            content_rules: ["original scripts only", "no copying other creators", "no invented research", "vary structure per topic"],
+            content_rules: [
+              "original scripts only",
+              "no copying other creators",
+              "no invented research",
+              "vary structure per topic",
+            ],
             default_aspect_ratio: "16:9",
             default_resolution: "1920x1080",
           },
@@ -293,16 +363,23 @@ export const addLegacyTimeForGrowthChannel = createServerFn({ method: "POST" })
         channel_id: channelId,
         name: "JAY",
         description: "Recurring minimalist 2D hand-drawn protagonist representing the audience.",
-        canonical_prompt: "JAY, a minimalist 2D hand-drawn cartoon character: large simple round off-white head slightly oversized for his body, exactly three short black hair strands, two small black oval eyes, simple curved black eyebrows, small expressive mouth, thin neck, thin arms and thin legs, oversized plain black T-shirt, loose blue knee-length shorts, white low-top sneakers, clean smooth black hand-drawn outlines, flat 2D with minimal soft shading, subtle hand-drawn texture",
-        negative_prompt: "photorealistic, 3D render, anime, realistic human, different character, different hairstyle, different clothing, realistic hair, extra limbs, extra fingers, malformed hands, distorted face, inconsistent proportions, duplicate character, random people, text, captions, subtitles, logo, watermark, signature, cluttered background, unrelated objects, inconsistent art style",
+        canonical_prompt:
+          "JAY, a minimalist 2D hand-drawn cartoon character: large simple round off-white head slightly oversized for his body, exactly three short black hair strands, two small black oval eyes, simple curved black eyebrows, small expressive mouth, thin neck, thin arms and thin legs, oversized plain black T-shirt, loose blue knee-length shorts, white low-top sneakers, clean smooth black hand-drawn outlines, flat 2D with minimal soft shading, subtle hand-drawn texture",
+        negative_prompt:
+          "photorealistic, 3D render, anime, realistic human, different character, different hairstyle, different clothing, realistic hair, extra limbs, extra fingers, malformed hands, distorted face, inconsistent proportions, duplicate character, random people, text, captions, subtitles, logo, watermark, signature, cluttered background, unrelated objects, inconsistent art style",
         is_default: true,
         spec: {
           art_style: "minimalist 2D hand-drawn storytelling illustration",
           line_style: "clean smooth black hand-drawn outlines",
-          background_preference: "clean off-white or light neutral backgrounds unless the scene requires another environment",
+          background_preference:
+            "clean off-white or light neutral backgrounds unless the scene requires another environment",
           default_aspect_ratio: "16:9",
           default_resolution: "1920x1080",
-          hard_rules: ["JAY must remain recognizable across the entire video", "Never realistic, 3D or anime", "No text or watermarks in images"],
+          hard_rules: [
+            "JAY must remain recognizable across the entire video",
+            "Never realistic, 3D or anime",
+            "No text or watermarks in images",
+          ],
         },
       });
       fail("Could not create the legacy character", error);
@@ -327,7 +404,10 @@ export const updateCharacter = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
     const { id, ...rest } = data;
-    const { error } = await context.supabase.from("characters").update(rest as any).eq("id", id);
+    const { error } = await context.supabase
+      .from("characters")
+      .update(rest as any)
+      .eq("id", id);
     fail("Could not save the character", error);
     return { ok: true };
   });
@@ -365,13 +445,13 @@ export const saveSettings = createServerFn({ method: "POST" })
         }
 
         const stored = storedKeys.find((key) => key["id"] === submitted["id"]);
-        const submittedApiKey = typeof submitted["apiKey"] === "string" ? submitted["apiKey"].trim() : "";
+        const submittedApiKey =
+          typeof submitted["apiKey"] === "string" ? submitted["apiKey"].trim() : "";
         return {
           ...stored,
           ...submitted,
           apiKey:
-            submittedApiKey ||
-            (typeof stored?.["apiKey"] === "string" ? stored["apiKey"] : ""),
+            submittedApiKey || (typeof stored?.["apiKey"] === "string" ? stored["apiKey"] : ""),
         };
       });
     }
@@ -434,7 +514,8 @@ export const createProject = createServerFn({ method: "POST" })
         .eq("user_id", context.userId)
         .maybeSingle();
       fail("Could not validate the selected character", characterError);
-      if (!character) throw new Error("Select a character in your account before creating a project.");
+      if (!character)
+        throw new Error("Select a character in your account before creating a project.");
       if (character.channel_id && character.channel_id !== channel.id) {
         throw new Error("The selected character belongs to a different channel.");
       }
@@ -561,7 +642,11 @@ export const getProjectBundle = createServerFn({ method: "POST" })
         .from("generated-assets")
         .createSignedUrl(objectPath, 60 * 60);
       if (signedError || !signed?.signedUrl) {
-        return { ...asset, image_url: null, image_storage_ref: `storage://generated-assets/${objectPath}` };
+        return {
+          ...asset,
+          image_url: null,
+          image_storage_ref: `storage://generated-assets/${objectPath}`,
+        };
       }
       return {
         ...asset,
@@ -610,7 +695,17 @@ export const getProjectBundle = createServerFn({ method: "POST" })
   });
 
 export const updateScript = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => z.object({ id: z.string().uuid(), body: z.string().max(200000).refine((value) => value.trim().length > 0, "Script cannot be empty") }).parse(d))
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        id: z.string().uuid(),
+        body: z
+          .string()
+          .max(200000)
+          .refine((value) => value.trim().length > 0, "Script cannot be empty"),
+      })
+      .parse(d),
+  )
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
     // Capture generated object references before the RPC atomically removes dependent rows.
@@ -626,7 +721,8 @@ export const updateScript = createServerFn({ method: "POST" })
       _body: data.body,
     });
     fail("Could not save the script and invalidate derived assets", error);
-    if (!result || typeof result !== "object") throw new Error("The script update returned an invalid result.");
+    if (!result || typeof result !== "object")
+      throw new Error("The script update returned an invalid result.");
 
     const response = result as { ok: boolean; changed: boolean; invalidated?: string[] };
     if (response.changed) {
@@ -639,8 +735,11 @@ export const updateScript = createServerFn({ method: "POST" })
       if (paths.length) {
         try {
           const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          const { error: cleanupError } = await supabaseAdmin.storage.from("generated-assets").remove([...new Set(paths)]);
-          if (cleanupError) console.error("[studio] Old generated assets could not be removed after script edit.");
+          const { error: cleanupError } = await supabaseAdmin.storage
+            .from("generated-assets")
+            .remove([...new Set(paths)]);
+          if (cleanupError)
+            console.error("[studio] Old generated assets could not be removed after script edit.");
         } catch {
           // Script and DB invalidation have already committed; orphan cleanup must not undo success.
           console.error("[studio] Old generated assets could not be removed after script edit.");
@@ -677,7 +776,8 @@ export const updateScene = createServerFn({ method: "POST" })
     fail("Could not load the scene", readError);
     if (!priorScene) throw new Error("That scene was not found in your account.");
 
-    const promptChanged = typeof rest.image_prompt === "string" && rest.image_prompt !== priorScene.image_prompt;
+    const promptChanged =
+      typeof rest.image_prompt === "string" && rest.image_prompt !== priorScene.image_prompt;
     const patch = {
       ...rest,
       ...(promptChanged ? { image_url: null, status: "PENDING" } : {}),
@@ -690,7 +790,10 @@ export const updateScene = createServerFn({ method: "POST" })
       const previousImageUrl = priorScene.image_url;
       if (typeof previousImageUrl === "string" && previousImageUrl.startsWith(assetPrefix)) {
         const objectPath = previousImageUrl.slice(assetPrefix.length);
-        if (objectPath.startsWith(`${context.userId}/${priorScene.project_id}/scenes/`) && !objectPath.includes("..")) {
+        if (
+          objectPath.startsWith(`${context.userId}/${priorScene.project_id}/scenes/`) &&
+          !objectPath.includes("..")
+        ) {
           try {
             const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
             await supabaseAdmin.storage.from("generated-assets").remove([objectPath]);
@@ -699,8 +802,16 @@ export const updateScene = createServerFn({ method: "POST" })
           }
         }
       }
-      const [{ data: project, error: projectError }, { error: qcError }, { error: checkpointError }] = await Promise.all([
-        context.supabase.from("projects").select("pipeline").eq("id", priorScene.project_id).maybeSingle(),
+      const [
+        { data: project, error: projectError },
+        { error: qcError },
+        { error: checkpointError },
+      ] = await Promise.all([
+        context.supabase
+          .from("projects")
+          .select("pipeline")
+          .eq("id", priorScene.project_id)
+          .maybeSingle(),
         context.supabase.from("quality_checks").delete().eq("project_id", priorScene.project_id),
         context.supabase
           .from("production_checkpoints")
@@ -715,7 +826,11 @@ export const updateScene = createServerFn({ method: "POST" })
       delete pipeline.qc;
       const { error: updateProjectError } = await context.supabase
         .from("projects")
-        .update({ pipeline: pipeline as any, status: "in_progress", updated_at: new Date().toISOString() })
+        .update({
+          pipeline: pipeline as any,
+          status: "in_progress",
+          updated_at: new Date().toISOString(),
+        })
         .eq("id", priorScene.project_id);
       fail("Could not reset quality status", updateProjectError);
     }
@@ -731,7 +846,10 @@ export const updateMetadata = createServerFn({ method: "POST" })
         description: z.string().max(20000).optional(),
         tags: z.array(z.string()).max(60).optional(),
         hashtags: z.array(z.string()).max(30).optional(),
-        chapters: z.array(z.object({ time: z.string(), label: z.string() })).max(40).optional(),
+        chapters: z
+          .array(z.object({ time: z.string(), label: z.string() }))
+          .max(40)
+          .optional(),
         pinned_comment: z.string().max(2000).optional(),
       })
       .parse(d),
@@ -755,15 +873,16 @@ export const updateMetadata = createServerFn({ method: "POST" })
           .insert({ project_id, ...rest, updated_at: new Date().toISOString() } as any);
     fail("Could not save the YouTube details", saveResult.error);
 
-    const [{ data: project, error: projectError }, { error: qcError }, { error: checkpointError }] = await Promise.all([
-      context.supabase.from("projects").select("pipeline").eq("id", project_id).maybeSingle(),
-      context.supabase.from("quality_checks").delete().eq("project_id", project_id),
-      context.supabase
-        .from("production_checkpoints")
-        .delete()
-        .eq("project_id", project_id)
-        .eq("stage", "quality_control"),
-    ]);
+    const [{ data: project, error: projectError }, { error: qcError }, { error: checkpointError }] =
+      await Promise.all([
+        context.supabase.from("projects").select("pipeline").eq("id", project_id).maybeSingle(),
+        context.supabase.from("quality_checks").delete().eq("project_id", project_id),
+        context.supabase
+          .from("production_checkpoints")
+          .delete()
+          .eq("project_id", project_id)
+          .eq("stage", "quality_control"),
+      ]);
     fail("Could not load project status", projectError);
     fail("Could not invalidate old quality checks", qcError);
     fail("Could not invalidate the previous QC checkpoint", checkpointError);
@@ -772,7 +891,11 @@ export const updateMetadata = createServerFn({ method: "POST" })
     delete pipeline.qc;
     const { error: updateProjectError } = await context.supabase
       .from("projects")
-      .update({ pipeline: pipeline as any, status: "in_progress", updated_at: new Date().toISOString() })
+      .update({
+        pipeline: pipeline as any,
+        status: "in_progress",
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", project_id);
     fail("Could not reset quality status", updateProjectError);
     return { ok: true, qualityCheckInvalidated: true };

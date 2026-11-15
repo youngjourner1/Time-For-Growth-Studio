@@ -33,9 +33,22 @@ See [`.env.example`](./.env.example) for the variable names. `SUPABASE_URL`, `SU
 
 ## Database setup
 
-Apply the numbered SQL migrations in `drizzle/migrations` to the same Supabase project, in numeric order, including `0002_pipeline_security_reliability.sql`. Back up production data before applying schema changes. Migration `0002` adds fenced background-job locks, persistent rate limiting, AI-output checkpoints, a unique caption constraint, and the `generated-assets` Storage bucket. It assumes migrations `0000` and `0001` have already run.
+Apply the numbered SQL migrations in `drizzle/migrations` to the same Supabase project, in numeric order, including `0002_pipeline_security_reliability.sql` and `0004_youtube_connection.sql`. Back up production data before applying schema changes. Migration `0002` adds fenced background-job locks, persistent rate limiting, AI-output checkpoints, a unique caption constraint, and the `generated-assets` Storage bucket. Migration `0004` creates a server-only table for encrypted YouTube refresh tokens. It assumes migrations `0000` and `0001` have already run.
 
 The application uses Supabase SQL migrations as its deployment source of truth. `drizzle/schema.ts` is not a complete representation of the production schema, so do not run `drizzle-kit generate` against it to modify production tables. `LOVABLE_DB_MIGRATION_URL` is only for migration tooling where applicable.
+
+## YouTube channel connection
+
+The Settings page can connect a YouTube channel using Google's OAuth flow. In Google Cloud, enable YouTube Data API v3 and YouTube Analytics API, create a Web application OAuth client, and add the exact `YOUTUBE_REDIRECT_URI` value as an authorized redirect URI. Configure the YouTube environment variables in `.env` for local work and in the server deployment's secret settings for production. Generate `YOUTUBE_TOKEN_ENCRYPTION_KEY` as base64 for 32 random bytes, and set `YOUTUBE_OAUTH_STATE_SECRET` to a separate random secret of at least 32 characters. Do not use `VITE_` prefixes or commit real secrets.
+
+The OAuth consent screen must include the authorized account as a test user until the app has the required Google verification. Sign in with the account that manages channel `UC4PFniUnkpdyuEYi0JRBiqA`; the callback rejects a different channel. The app stores only an encrypted refresh token on the server; access tokens are refreshed server-side. The Settings connection can read channel videos, playlists, comments, and analytics; upload videos (private by default); edit video details and thumbnails; create/edit playlists; add videos to playlists; and reply to or moderate comments. Review every visibility change before saving, especially setting a video to Public. Server-side `SUPABASE_SERVICE_ROLE_KEY` is also required for the encrypted connection store and must never be exposed to the browser.
+
+Generate the encryption key and state secret locally, then add their output to your local `.env` or deployment secret manager (never to chat or source control):
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
 
 ## Background processing
 

@@ -18,9 +18,7 @@ export function Header() {
           <ThemeToggle />
           <a
             href={YOUTUBE_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="hidden rounded-md border border-border px-4 py-2 text-sm font-semibold transition-colors hover:bg-accent sm:inline-flex"
+            className="inline-flex rounded-md border border-border px-3 py-2 text-xs font-semibold transition-colors hover:bg-accent sm:px-4 sm:text-sm"
           >
             My channel
           </a>
