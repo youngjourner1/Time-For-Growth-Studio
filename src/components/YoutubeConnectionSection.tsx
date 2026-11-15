@@ -371,6 +371,9 @@ export function YoutubeConnectionSection() {
   });
   const connectedStatus = statusQuery.data?.connected ? statusQuery.data : null;
   const connected = connectedStatus !== null;
+  const youtubeConfigMissing =
+    statusQuery.error instanceof Error &&
+    statusQuery.error.message.includes("YouTube integration is not configured");
   const dashboardQuery = useQuery({
     queryKey: ["youtube-dashboard"],
     queryFn: () => dashboardRequest() as Promise<Dashboard>,
@@ -585,6 +588,13 @@ export function YoutubeConnectionSection() {
         <div className="grid gap-2">
           {statusQuery.isError && (
             <p className="text-sm text-destructive">{statusQuery.error.message}</p>
+          )}
+          {youtubeConfigMissing && (
+            <p className="max-w-2xl text-xs text-muted-foreground">
+              Add the missing settings to the server-side .env file and restart the dev server.
+              Obtain the OAuth client ID and secret from Google Cloud; never expose secrets to the
+              browser. For deployment, add them to the server&apos;s secret settings.
+            </p>
           )}
           <p className="text-xs text-muted-foreground">
             Google will request permission to read channel videos, playlists, comments, and
