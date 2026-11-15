@@ -36,8 +36,17 @@ function Settings() {
   for (const u of usage ?? []) counts.set(u.kind, (counts.get(u.kind) ?? 0) + 1);
 
   const handleSavePrefs = async (updatedPrefs: any) => {
-    setPrefs(updatedPrefs);
     await save({ data: { prefs: updatedPrefs } });
+    const customKeys = Array.isArray(updatedPrefs.custom_ai_keys)
+      ? updatedPrefs.custom_ai_keys.map((key: any) => {
+          const { apiKey, ...metadata } = key;
+          return {
+            ...metadata,
+            keyConfigured: Boolean(apiKey?.trim() || metadata.keyConfigured),
+          };
+        })
+      : [];
+    setPrefs({ ...updatedPrefs, custom_ai_keys: customKeys });
     await qc.invalidateQueries({ queryKey: ["workspace"] });
     await qc.invalidateQueries({ queryKey: ["ai-provider-status"] });
   };

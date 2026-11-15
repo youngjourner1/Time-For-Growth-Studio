@@ -68,6 +68,8 @@ export async function runStandaloneShortHookCore({
 
   if (!out) {
     out = await callJson<StandaloneShortHookOutput>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${brand(ctx)} You are a master viral short-form director specializing in YouTube Shorts, Instagram Reels, and TikTok. Your goal is maximum viewer retention (over 100% completion rate).`,
       input: `Create a high-retention 60-second vertical short video strategy based on this topic: "${ctx.project.topic}".
 Channel Niche: ${ctx.channel?.niche ?? "Self-improvement"}
@@ -137,6 +139,8 @@ export async function runStandaloneShortScriptCore({
 
   if (!out) {
     out = await callJson<StandaloneShortScriptOutput>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${brand(ctx)} You are an elite short-form scriptwriter. You write spoken, conversational, ultra-engaging scripts for YouTube Shorts and TikTok. Spoken rate is ~2.4 words/sec. A 50-second video requires 110-135 words. Every word must earn its place.`,
       input: `Write the complete voiceover script for a 45-55 second vertical short.
 Topic: "${ctx.project.topic}"
@@ -255,6 +259,8 @@ export async function runStandaloneShortStoryboardCore({
 
   if (!out) {
     out = await callJson<StandaloneShortStoryboardOutput>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are a world-class vertical storyboard artist and visual director. You create 9:16 aspect ratio vertical image prompts for AI image generators (such as Google Flow or DALL-E) that maintain character identity, high visual contrast, and cinematic motion.`,
       input: `Break this 60s vertical script into 5 to 7 high-impact visual scenes.
 Full Voiceover Script:
@@ -388,6 +394,8 @@ export async function runStandaloneShortMetadataCore({
 
   if (!out) {
     out = await callJson<StandaloneShortMetadataOutput>({
+      userId: context.userId,
+      supabase: context.supabase,
       instructions: `${brand(ctx)} You are a viral growth strategist for short-form video (YouTube Shorts, Instagram Reels, TikTok). You know how the algorithm ranks titles, hashtags, and engagement hooks.`,
       input: `Generate the metadata pack for this 60s vertical video.
 Topic: "${ctx.project.topic}"

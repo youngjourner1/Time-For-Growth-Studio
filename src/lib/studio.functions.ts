@@ -8,6 +8,33 @@ function fail(message: string, error: { message: string } | null) {
   if (error) throw new Error(`${message}: ${error.message}`);
 }
 
+function publicSettings(value: unknown): Record<string, unknown> {
+  if (value == null) return { custom_ai_keys: [] };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Saved settings have an invalid format.");
+  }
+
+  const prefs = { ...(value as Record<string, unknown>) };
+  const keys = prefs["custom_ai_keys"];
+  if (keys === undefined) {
+    prefs["custom_ai_keys"] = [];
+    return prefs;
+  }
+  if (!Array.isArray(keys)) throw new Error("Saved AI provider keys have an invalid format.");
+
+  prefs["custom_ai_keys"] = keys.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error("A saved AI provider key is invalid.");
+    }
+    const { apiKey, ...metadata } = item as Record<string, unknown>;
+    return {
+      ...metadata,
+      keyConfigured: typeof apiKey === "string" && Boolean(apiKey.trim()),
+    };
+  });
+  return prefs;
+}
+
 function hasServerKey(...names: string[]): boolean {
   return names.some((name) => {
     if (process.env[name]?.trim()) return true;
@@ -59,7 +86,7 @@ export const testAiKey = createServerFn({ method: "POST" })
       .object({
         provider: z.enum(["groq", "gemini", "openrouter", "openai", "deepseek", "mistral", "custom"]),
         model: z.string().min(1),
-        apiKey: z.string().min(1),
+        apiKey: z.string(),
         baseUrl: z.string().optional(),
       })
       .parse(d)
@@ -83,6 +110,7 @@ export const getWorkspace = createServerFn({ method: "GET" })
     fail("Could not load channels", channels.error);
     fail("Could not load characters", characters.error);
     fail("Could not load projects", projects.error);
+    fail("Could not load settings", settings.error);
 
     const projectIds = (projects.data ?? []).map((p) => p.id);
     let sceneStats: { project_id: string; status: string; approval_status: string }[] = [];
@@ -98,7 +126,7 @@ export const getWorkspace = createServerFn({ method: "GET" })
       channels: channels.data ?? [],
       characters: characters.data ?? [],
       projects: projects.data ?? [],
-      settings: settings.data?.prefs ?? {},
+      settings: publicSettings(settings.data?.prefs),
       sceneStats,
     };
   });
@@ -308,10 +336,50 @@ export const saveSettings = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ prefs: z.record(z.unknown()) }).parse(d))
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { data: current, error: readError } = await context.supabase
+      .from("user_settings")
+      .select("prefs")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    fail("Could not load existing settings", readError);
+
+    const currentPrefs = (current?.prefs ?? {}) as Record<string, unknown>;
+    const incomingPrefs = data.prefs as Record<string, unknown>;
+    const prefs: Record<string, unknown> = { ...currentPrefs, ...incomingPrefs };
+    if (incomingPrefs["custom_ai_keys"] !== undefined) {
+      const submittedKeys = incomingPrefs["custom_ai_keys"];
+      if (!Array.isArray(submittedKeys)) {
+        throw new Error("Saved AI provider keys must be a list.");
+      }
+
+      const storedKeys = Array.isArray(currentPrefs["custom_ai_keys"])
+        ? (currentPrefs["custom_ai_keys"] as Record<string, unknown>[])
+        : [];
+      prefs["custom_ai_keys"] = submittedKeys.map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          throw new Error("A saved AI provider key is invalid.");
+        }
+        const submitted = item as Record<string, unknown>;
+        if (typeof submitted["id"] !== "string") {
+          throw new Error("A saved AI provider key is missing its ID.");
+        }
+
+        const stored = storedKeys.find((key) => key["id"] === submitted["id"]);
+        const submittedApiKey = typeof submitted["apiKey"] === "string" ? submitted["apiKey"].trim() : "";
+        return {
+          ...stored,
+          ...submitted,
+          apiKey:
+            submittedApiKey ||
+            (typeof stored?.["apiKey"] === "string" ? stored["apiKey"] : ""),
+        };
+      });
+    }
+
     const { error } = await context.supabase
       .from("user_settings")
       .upsert(
-        { user_id: context.userId, prefs: data.prefs as any, updated_at: new Date().toISOString() },
+        { user_id: context.userId, prefs: prefs as any, updated_at: new Date().toISOString() },
         { onConflict: "user_id" },
       );
     fail("Could not save settings", error);

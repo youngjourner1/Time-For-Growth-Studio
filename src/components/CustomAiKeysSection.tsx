@@ -18,7 +18,8 @@ export type CustomKeyItem = {
   provider: "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom";
   label?: string | undefined;
   model: string;
-  apiKey: string;
+  apiKey?: string | undefined;
+  keyConfigured?: boolean | undefined;
   baseUrl?: string | undefined;
   enabled?: boolean | undefined;
   createdAt: string;
@@ -48,8 +49,8 @@ const PROVIDER_PRESETS: Record<
     icon: "🔷",
     badgeColor: "bg-blue-500/15 text-blue-400 border-blue-500/30",
     placeholder: "AIzaSy...",
-    defaultModel: "gemini-2.5-flash",
-    hint: "Gemini 2.5 Flash · fast multimodal",
+    defaultModel: "gemini-3.8-flash",
+    hint: "Gemini 3.8 Flash · fast multimodal",
   },
   openrouter: {
     name: "OpenRouter",
@@ -390,9 +391,8 @@ export function CustomAiKeysSection({
           <div className="grid gap-2">
             {customKeys.map((item) => {
               const meta = (PROVIDER_PRESETS[item.provider] ?? PROVIDER_PRESETS["custom"])!;
-              const maskedKey = item.apiKey
-                ? `${item.apiKey.slice(0, 6)}••••••••${item.apiKey.slice(-4)}`
-                : "No key (local)";
+              const hasKey = item.keyConfigured ?? Boolean(item.apiKey?.trim());
+              const keyStatus = hasKey ? "API key configured" : "No key (local)";
 
               return (
                 <div
@@ -416,7 +416,7 @@ export function CustomAiKeysSection({
                       </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground font-mono flex items-center gap-2">
-                      <span>{maskedKey}</span>
+                      <span>{keyStatus}</span>
                       <span>·</span>
                       <span>Added {new Date(item.createdAt).toLocaleDateString()}</span>
                     </div>

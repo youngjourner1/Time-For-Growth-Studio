@@ -1,3 +1,5 @@
+import { normalizeGeminiModel } from "./gemini-model";
+
 /**
  * Writing AI with provider rotation and optional local fallback.
  * Order: configured Gemini → configured OpenRouter models → configured local Ollama.
@@ -38,14 +40,16 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
         key,
         jsonMode: true,
       };
-    case "gemini":
+    case "gemini": {
+      const geminiModel = normalizeGeminiModel(model);
       return {
-        name: `Google Gemini (${model || "gemini-2.5-flash"})`,
+        name: `Google Gemini (${geminiModel})`,
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        model: model || "gemini-2.5-flash",
+        model: geminiModel,
         key,
         jsonMode: true,
       };
+    }
     case "openrouter":
       return {
         name: `OpenRouter (${model || "google/gemma-3-27b-it"})`,
@@ -91,20 +95,17 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
 }
 
 export async function loadUserCustomProviders(supabase: any, userId: string): Promise<Provider[]> {
-  try {
-    const { data } = await supabase
-      .from("user_settings")
-      .select("prefs")
-      .eq("user_id", userId)
-      .maybeSingle();
+  const { data, error } = await supabase
+    .from("user_settings")
+    .select("prefs")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not load your saved AI provider keys: ${error.message}`);
 
-    const keys: CustomAiKeyConfig[] = (data?.prefs as any)?.custom_ai_keys ?? [];
-    return keys
-      .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
-      .map(createProviderFromConfig);
-  } catch {
-    return [];
-  }
+  const keys: CustomAiKeyConfig[] = (data?.prefs as any)?.custom_ai_keys ?? [];
+  return keys
+    .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
+    .map(createProviderFromConfig);
 }
 
 export const CHAT_MODEL = "openai/gpt-6-astra";
@@ -146,7 +147,7 @@ export function providers(customProviders: Provider[] = []): Provider[] {
     list.push({
       name: "Google Gemini (free tier if available)",
       url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      model: process.env["GEMINI_MODEL"] || "gemini-3.8-flash",
+      model: normalizeGeminiModel(process.env["GEMINI_MODEL"]),
       key,
       jsonMode: true,
     });
@@ -314,7 +315,13 @@ function schemaIssue(value: unknown, schema: Record<string, any>, path = "$", de
   }
 }
 
-async function callOnce(p: Provider, system: string, input: string): Promise<string> {
+async function callOnce(
+  p: Provider,
+  system: string,
+  input: string,
+  options: { jsonMode?: boolean; stream?: boolean } = {},
+): Promise<string> {
+  const stream = options.stream ?? true;
   const res = await fetch(p.url, {
     method: "POST",
     headers: {
@@ -327,9 +334,9 @@ async function callOnce(p: Provider, system: string, input: string): Promise<str
         { role: "system", content: system },
         { role: "user", content: input },
       ],
-      ...(p.jsonMode ? { response_format: { type: "json_object" } } : {}),
+      ...(options.jsonMode ?? p.jsonMode ? { response_format: { type: "json_object" } } : {}),
       ...(p.extraBody ?? {}),
-      stream: true,
+      stream,
     }),
     // A wedged provider must not keep one server request open indefinitely. Background
     // workers renew their DB lease while this request is in flight.
@@ -338,6 +345,23 @@ async function callOnce(p: Provider, system: string, input: string): Promise<str
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => null);
     throw new HttpError(res.status, friendlyError(res.status, errMsg(body)));
+  }
+
+  if (!stream) {
+    const body = await res.json().catch(() => null);
+    const content = (
+      body as {
+        choices?: { message?: { content?: string | Array<{ text?: string }> } }[];
+      } | null
+    )?.choices?.[0]?.message?.content;
+    const text =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((part) => part.text ?? "").join("")
+          : "";
+    if (!text.trim()) throw new HttpError(502, "The AI returned an empty or unrecognized response.");
+    return text;
   }
 
   const reader = res.body.getReader();
@@ -400,13 +424,9 @@ export async function testAiProvider(config: CustomAiKeyConfig): Promise<{
   try {
     const provider = createProviderFromConfig(config);
     const start = Date.now();
-    const system = "You are an API connection tester. Reply with valid JSON only.";
-    const text = await callOnce(provider, system, 'Return {"status":"ok"}');
-    const parsed = extractJson(text);
+    const system = "You are an API connection tester. Reply with a short plain-text confirmation.";
+    await callOnce(provider, system, "Reply with exactly: OK.", { jsonMode: false, stream: false });
     const latencyMs = Date.now() - start;
-    if (parsed && typeof parsed === "object") {
-      return { success: true, latencyMs };
-    }
     return { success: true, latencyMs };
   } catch (err) {
     return {
@@ -423,8 +443,8 @@ export async function callJson<T>(args: {
   schema: Record<string, unknown>;
   effort?: "low" | "medium" | "high";
   customProviders?: Provider[];
-  userId?: string;
-  supabase?: any;
+  userId: string;
+  supabase: any;
   onProvider?: (provider: { name: string; model: string }) => void;
 }): Promise<T> {
   const system = `${args.instructions}\n\nRespond with ONLY a single valid JSON object matching this shape (no markdown, no code fences, no commentary):\n${JSON.stringify(args.schema)}`;
@@ -432,7 +452,7 @@ export async function callJson<T>(args: {
   const providerFailures: string[] = [];
 
   let customList = args.customProviders ?? [];
-  if (customList.length === 0 && args.userId && args.supabase) {
+  if (customList.length === 0) {
     customList = await loadUserCustomProviders(args.supabase, args.userId);
   }
   const allProviders = providers(customList);
