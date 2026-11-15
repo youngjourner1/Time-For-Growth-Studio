@@ -78,6 +78,15 @@ function Settings() {
             </span>
           )}
         </p>
+        <p>
+          Paid AI fallback:{" "}
+          <b>{ai ? (ai.paidFallback ? "Enabled" : "Disabled") : "Checking…"}</b>
+          {ai?.paidFallback && (
+            <span className="text-muted-foreground">
+              {" "}— OpenAI or Lovable AI may be used and can incur charges.
+            </span>
+          )}
+        </p>
         <p>Image generation: <b>{ai ? (ai.lovableImages ? "Configured" : "Not configured") : "Checking…"}</b></p>
         <p>Voiceover: <b>{prefs.voice_provider && prefs.voice_provider !== "none" ? "Connected" : "Not configured"}</b></p>
 

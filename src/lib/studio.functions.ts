@@ -31,16 +31,21 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
     }
 
     const enabledCustom = customKeys.filter((k) => k.enabled !== false && k.apiKey?.trim());
+    const paidFallback =
+      process.env["AI_ALLOW_PAID_FALLBACK"] === "true" &&
+      process.env["AI_DISABLE_PAID_FALLBACK"] !== "true";
 
     return {
       gemini: hasServerKey("GEMINI_API_KEY", "Gemini") || enabledCustom.some((k) => k.provider === "gemini"),
       openrouter: hasServerKey("OPENROUTER_API_KEY", "Openrouter") || enabledCustom.some((k) => k.provider === "openrouter"),
-      openai: hasServerKey("OPENAI_API_KEY", "Openai") || enabledCustom.some((k) => k.provider === "openai"),
+      openai:
+        (paidFallback && hasServerKey("OPENAI_API_KEY", "Openai")) ||
+        enabledCustom.some((k) => k.provider === "openai"),
       groq: enabledCustom.some((k) => k.provider === "groq"),
       deepseek: enabledCustom.some((k) => k.provider === "deepseek"),
       mistral: enabledCustom.some((k) => k.provider === "mistral"),
       ollama: Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) || enabledCustom.some((k) => k.provider === "custom"),
-      paidFallback: process.env["AI_ALLOW_PAID_FALLBACK"] === "true",
+      paidFallback,
       lovableImages: Boolean(process.env["LOVABLE_API_KEY"]?.trim()),
       customKeysCount: enabledCustom.length,
       customProviders: enabledCustom.map((k) => k.label || `${k.provider} (${k.model})`),

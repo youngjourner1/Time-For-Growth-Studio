@@ -2,9 +2,11 @@
 
 ## Provider order
 
-The writing pipeline tries configured Gemini keys, then configured OpenRouter models, then the optional local Ollama endpoint. The default OpenRouter model is `google/gemma-3-27b-it`, which may incur charges. Set `OPENROUTER_MODELS` to select other model slugs supported by your OpenRouter account. OpenAI and Lovable AI are **not used automatically**: set `AI_ALLOW_PAID_FALLBACK=true` only if you explicitly want paid fallback requests. The default is `false`.
+The writing pipeline tries user-saved custom keys first, then configured Gemini keys, configured OpenRouter models, and the optional local Ollama endpoint. The default OpenRouter model is `google/gemma-3-27b-it`, which may incur charges. Set `OPENROUTER_MODELS` to select other model slugs supported by your OpenRouter account. OpenAI and Lovable AI are **not used automatically**: set `AI_ALLOW_PAID_FALLBACK=true` only if you explicitly want paid fallback requests. The default is `false`; `AI_DISABLE_PAID_FALLBACK=true` is a kill switch that takes precedence if paid fallback must remain off.
 
 Configure `GEMINI_API_KEY` and/or `OPENROUTER_API_KEY` in the server environment. Gemini defaults to `gemini-3.8-flash`; override it with `GEMINI_MODEL` if needed. Configure `OPENAI_API_KEY` only if you accept OpenAI billing and have enabled paid fallback. Keep all provider keys server-side; never use `VITE_` or `NEXT_PUBLIC_` prefixes.
+
+Custom provider keys saved in Settings are tried before server-configured providers and use the model ID saved with each key. OpenRouter model IDs can be edited there; choose a model explicitly marked free in OpenRouter's catalog if you want to avoid model charges. Availability and rate limits still depend on the provider account.
 
 ### Ollama fallback
 

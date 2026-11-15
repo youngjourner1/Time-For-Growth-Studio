@@ -178,9 +178,12 @@ export function providers(customProviders: Provider[] = []): Provider[] {
   }
 
   // Paid providers are deliberately opt-in. This prevents a quota exhaustion on a
-  // free provider from silently starting paid generations. Set AI_ALLOW_PAID_FALLBACK=true
-  // only if the account owner explicitly accepts that behaviour.
-  if (process.env["AI_ALLOW_PAID_FALLBACK"] === "true") {
+  // free provider from silently starting paid generations. The disable flag wins
+  // when both flags are set.
+  if (
+    process.env["AI_ALLOW_PAID_FALLBACK"] === "true" &&
+    process.env["AI_DISABLE_PAID_FALLBACK"] !== "true"
+  ) {
     for (const key of openaiKeys) {
       list.push({
         name: "OpenAI (paid fallback enabled)",

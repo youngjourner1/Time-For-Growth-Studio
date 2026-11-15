@@ -105,6 +105,7 @@ export function CustomAiKeysSection({
   const [provider, setProvider] = useState<
     "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom"
   >("groq");
+  const [model, setModel] = useState(PROVIDER_PRESETS.groq.defaultModel);
   const [apiKey, setApiKey] = useState<string>("");
   const [baseUrl, setBaseUrl] = useState<string>("http://localhost:11434/v1/chat/completions");
   const [label, setLabel] = useState<string>("");
@@ -124,6 +125,7 @@ export function CustomAiKeysSection({
     newP: "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom"
   ) => {
     setProvider(newP);
+    setModel(PROVIDER_PRESETS[newP]!.defaultModel);
     setTestResult(null);
   };
 
@@ -142,7 +144,7 @@ export function CustomAiKeysSection({
       const res = await runTest({
         data: {
           provider,
-          model: preset.defaultModel,
+          model: model.trim(),
           apiKey: apiKey.trim(),
           baseUrl: provider === "custom" ? baseUrl.trim() : undefined,
         },
@@ -170,7 +172,7 @@ export function CustomAiKeysSection({
         id: `key_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         provider,
         label: label.trim() || preset.name,
-        model: preset.defaultModel,
+        model: model.trim(),
         apiKey: apiKey.trim(),
         baseUrl: provider === "custom" ? baseUrl.trim() : undefined,
         enabled: true,
@@ -217,8 +219,8 @@ export function CustomAiKeysSection({
             Custom AI API Keys
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Connect Groq, Gemini, DeepSeek, OpenRouter, Mistral, or a local endpoint. The studio
-            will automatically use the best default model for each provider.
+            Connect Groq, Gemini, DeepSeek, OpenRouter, Mistral, or a local endpoint and select a
+            model ID supported by that provider.
           </p>
         </div>
         <span className="rounded-full bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 text-xs font-bold">
@@ -249,6 +251,22 @@ export function CustomAiKeysSection({
             <option value="custom">🛠️ Custom / Local Endpoint</option>
           </select>
           <span className="text-[11px] text-muted-foreground">{preset.hint}</span>
+        </label>
+
+        <label className="grid gap-1">
+          <span className="text-xs font-medium text-muted-foreground">Model ID</span>
+          <input
+            type="text"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={preset.defaultModel}
+            className="rounded-md border border-border bg-card p-2 text-xs font-mono"
+          />
+          {provider === "openrouter" && (
+            <span className="text-[11px] text-muted-foreground">
+              Choose a model marked free in OpenRouter’s catalog to avoid model charges; availability and rate limits vary.
+            </span>
+          )}
         </label>
 
         {/* Base URL — only for custom provider */}
@@ -330,7 +348,7 @@ export function CustomAiKeysSection({
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
-            disabled={testing || (!apiKey.trim() && provider !== "custom")}
+            disabled={testing || !model.trim() || (!apiKey.trim() && provider !== "custom")}
             onClick={handleTestConnection}
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50 transition-colors"
           >
@@ -344,7 +362,7 @@ export function CustomAiKeysSection({
 
           <button
             type="button"
-            disabled={isSaving || (!apiKey.trim() && provider !== "custom")}
+            disabled={isSaving || !model.trim() || (!apiKey.trim() && provider !== "custom")}
             onClick={handleAddKey}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50 transition-colors shadow-sm"
           >
