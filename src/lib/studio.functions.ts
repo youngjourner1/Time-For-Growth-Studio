@@ -2,14 +2,44 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Json } from "@/integrations/supabase/types";
 import {
+  parseOpenAiCompatibleModelCatalog,
   parseOpenRouterAudioModelCatalog,
   parseOpenRouterImageModelCatalog,
   parseOpenRouterModelCatalog,
 } from "@/lib/openrouter-models";
-import { parseGeminiModelCatalog } from "@/lib/gemini-models";
+import {
+  parseGeminiImageModelCatalog,
+  parseGeminiModelCatalog,
+  parseGeminiTtsModelCatalog,
+} from "@/lib/gemini-models";
 import { z } from "zod";
 
 const Id = z.object({ id: z.string().uuid() });
+const KeyProvider = z.enum([
+  "groq",
+  "gemini",
+  "openrouter",
+  "openai",
+  "deepseek",
+  "mistral",
+  "custom",
+]);
+const CatalogProvider = z.enum(["groq", "gemini", "openrouter", "openai", "deepseek", "mistral"]);
+const MODEL_CATALOG_URLS = {
+  groq: "https://api.groq.com/openai/v1/models",
+  openai: "https://api.openai.com/v1/models",
+  deepseek: "https://api.deepseek.com/models",
+  mistral: "https://api.mistral.ai/v1/models",
+} as const;
+const PROVIDER_LABELS: Record<z.infer<typeof KeyProvider>, string> = {
+  groq: "Groq",
+  gemini: "Gemini",
+  openrouter: "OpenRouter",
+  openai: "OpenAI",
+  deepseek: "DeepSeek",
+  mistral: "Mistral",
+  custom: "custom",
+};
 
 function fail(message: string, error: { message: string } | null) {
   if (error) throw new Error(`${message}: ${error.message}`);
@@ -55,7 +85,7 @@ async function getSavedProviderKey(
   supabase: any,
   userId: string,
   keyId: string,
-  provider: "gemini" | "openrouter",
+  provider: z.infer<typeof KeyProvider>,
 ) {
   const { data: settings, error } = await supabase
     .from("user_settings")
@@ -79,14 +109,12 @@ async function getSavedProviderKey(
   );
   if (!savedKey || savedKey["provider"] !== provider || savedKey["enabled"] === false) {
     throw new Error(
-      `The saved ${provider === "gemini" ? "Gemini" : "OpenRouter"} key could not be found or is disabled.`,
+      `The saved ${PROVIDER_LABELS[provider]} key could not be found or is disabled.`,
     );
   }
   const apiKey = savedKey["apiKey"];
   if (typeof apiKey !== "string" || !apiKey.trim()) {
-    throw new Error(
-      `The saved ${provider === "gemini" ? "Gemini" : "OpenRouter"} key has no API key configured.`,
-    );
+    throw new Error(`The saved ${PROVIDER_LABELS[provider]} key has no API key configured.`);
   }
   return apiKey;
 }
@@ -115,6 +143,24 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
     }
 
     const enabledCustom = customKeys.filter((k) => k.enabled !== false && k.apiKey?.trim());
+    const imageProvider = savedPrefs["image_provider"] === "gemini" ? "gemini" : "openrouter";
+    const audioProvider = savedPrefs["audio_provider"] === "gemini" ? "gemini" : "openrouter";
+    const imageKeyId = savedPrefs["image_key_id"] ?? savedPrefs["openrouter_image_key_id"];
+    const imageModel = savedPrefs["image_model"] ?? savedPrefs["openrouter_image_model"];
+    const audioKeyId = savedPrefs["audio_key_id"] ?? savedPrefs["openrouter_audio_key_id"];
+    const audioModel = savedPrefs["audio_model"] ?? savedPrefs["openrouter_audio_model"];
+    const imagesConfigured =
+      typeof imageKeyId === "string" &&
+      Boolean(imageKeyId.trim()) &&
+      typeof imageModel === "string" &&
+      Boolean(imageModel.trim()) &&
+      enabledCustom.some((key) => key.id === imageKeyId && key.provider === imageProvider);
+    const voiceConfigured =
+      typeof audioKeyId === "string" &&
+      Boolean(audioKeyId.trim()) &&
+      typeof audioModel === "string" &&
+      Boolean(audioModel.trim()) &&
+      enabledCustom.some((key) => key.id === audioKeyId && key.provider === audioProvider);
     const paidFallback =
       process.env["AI_ALLOW_PAID_FALLBACK"] === "true" &&
       process.env["AI_DISABLE_PAID_FALLBACK"] !== "true";
@@ -136,6 +182,10 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
         Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) ||
         enabledCustom.some((k) => k.provider === "custom"),
       paidFallback,
+      imageProvider,
+      audioProvider,
+      imagesConfigured,
+      voiceConfigured,
       openrouterImagesConfigured:
         typeof savedPrefs["openrouter_image_key_id"] === "string" &&
         Boolean((savedPrefs["openrouter_image_key_id"] as string).trim()) &&
@@ -220,6 +270,105 @@ export const getGeminiModels = createServerFn({ method: "POST" })
     return parseGeminiModelCatalog(await response.json());
   });
 
+export const getGeminiImageModels = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      "gemini",
+    );
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      {
+        headers: { Accept: "application/json", "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Could not load the Gemini image model catalog (${response.status}).`);
+    }
+    return parseGeminiImageModelCatalog(await response.json());
+  });
+
+export const getGeminiTtsModels = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      "gemini",
+    );
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      {
+        headers: { Accept: "application/json", "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Could not load the Gemini speech model catalog (${response.status}).`);
+    }
+    return parseGeminiTtsModelCatalog(await response.json());
+  });
+
+export const getSavedProviderModels = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        keyId: z.string().min(1).max(100),
+        provider: KeyProvider,
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    if (data.provider === "custom") return [];
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      data.provider,
+    );
+    if (data.provider === "gemini") {
+      const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+        {
+          headers: { Accept: "application/json", "x-goog-api-key": apiKey },
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(`Could not load the Gemini model catalog (${response.status}).`);
+      }
+      return parseGeminiModelCatalog(await response.json());
+    }
+
+    const response =
+      data.provider === "openrouter"
+        ? await fetch("https://openrouter.ai/api/v1/models", {
+            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(15_000),
+          })
+        : await fetch(MODEL_CATALOG_URLS[data.provider], {
+            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(15_000),
+          });
+    if (!response.ok) {
+      throw new Error(
+        `Could not load the ${PROVIDER_LABELS[data.provider]} model catalog (${response.status}).`,
+      );
+    }
+    const payload = await response.json();
+    return data.provider === "openrouter"
+      ? parseOpenRouterModelCatalog(payload)
+      : parseOpenAiCompatibleModelCatalog(payload);
+  });
+
 export const getOpenRouterImageModels = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
@@ -269,6 +418,56 @@ export const testSavedGeminiModel = createServerFn({ method: "POST" })
       provider: "gemini",
       model: data.model,
       apiKey,
+    });
+  });
+
+export const testSavedProviderModel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        keyId: z.string().min(1).max(100),
+        model: z.string().trim().min(1).max(200),
+        provider: CatalogProvider,
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      data.provider,
+    );
+    const { data: settings, error } = await context.supabase
+      .from("user_settings")
+      .select("prefs")
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    fail("Could not load saved AI provider keys", error);
+    const prefs =
+      settings?.prefs && typeof settings.prefs === "object" && !Array.isArray(settings.prefs)
+        ? (settings.prefs as Record<string, unknown>)
+        : {};
+    const keys = Array.isArray(prefs["custom_ai_keys"]) ? prefs["custom_ai_keys"] : [];
+    const savedKey = keys.find(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        (item as Record<string, unknown>)["id"] === data.keyId,
+    );
+    const baseUrl =
+      savedKey && typeof savedKey["baseUrl"] === "string" && savedKey["baseUrl"].trim().length > 0
+        ? savedKey["baseUrl"].trim()
+        : undefined;
+    const { testAiProvider } = await import("@/lib/ai.server");
+    return testAiProvider({
+      id: data.keyId,
+      provider: data.provider,
+      model: data.model,
+      apiKey,
+      ...(baseUrl ? { baseUrl } : {}),
     });
   });
 

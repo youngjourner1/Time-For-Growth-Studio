@@ -34,9 +34,14 @@ function findAudioCandidate(payload: unknown): { data: string; mimeType: string 
   return null;
 }
 
-export function extractLyriaAudio(payload: unknown, maxBytes = 20 * 1024 * 1024): GeneratedMusic {
+export function extractGeminiAudio(
+  payload: unknown,
+  maxBytes = 20 * 1024 * 1024,
+  kind: "music" | "voiceover" = "music",
+): GeneratedMusic {
+  const label = kind === "music" ? "music" : "voiceover";
   const candidate = findAudioCandidate(payload);
-  if (!candidate) throw new Error("Gemini did not return generated music audio.");
+  if (!candidate) throw new Error(`Gemini did not return generated ${label} audio.`);
 
   const contentType =
     candidate.mimeType === "audio/mpeg" || candidate.mimeType === "audio/mp3"
@@ -44,7 +49,7 @@ export function extractLyriaAudio(payload: unknown, maxBytes = 20 * 1024 * 1024)
       : candidate.mimeType === "audio/wav" || candidate.mimeType === "audio/x-wav"
         ? "audio/wav"
         : null;
-  if (!contentType) throw new Error("Gemini returned an unsupported music format.");
+  if (!contentType) throw new Error(`Gemini returned an unsupported ${label} format.`);
 
   const base64 = candidate.data.replace(/\s/g, "");
   if (
@@ -52,17 +57,17 @@ export function extractLyriaAudio(payload: unknown, maxBytes = 20 * 1024 * 1024)
     base64.length > Math.ceil((maxBytes * 4) / 3) + 8 ||
     !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
   ) {
-    throw new Error("Generated music is empty, invalid, or too large.");
+    throw new Error(`Generated ${label} is empty, invalid, or too large.`);
   }
 
   let binary: string;
   try {
     binary = atob(base64);
   } catch {
-    throw new Error("Gemini returned invalid music data.");
+    throw new Error(`Gemini returned invalid ${label} data.`);
   }
   if (!binary.length || binary.length > maxBytes) {
-    throw new Error("Generated music exceeded the allowed file size.");
+    throw new Error(`Generated ${label} exceeded the allowed file size.`);
   }
 
   const audio = new Uint8Array(binary.length);
@@ -77,8 +82,12 @@ export function extractLyriaAudio(payload: unknown, maxBytes = 20 * 1024 * 1024)
     ((audio[0] === 0x49 && audio[1] === 0x44 && audio[2] === 0x33) ||
       (audio[0] === 0xff && (audio[1]! & 0xe0) === 0xe0));
   if (!(contentType === "audio/wav" && isWav) && !(contentType === "audio/mpeg" && isMp3)) {
-    throw new Error("Gemini returned audio that does not match its declared music format.");
+    throw new Error(`Gemini returned audio that does not match its declared ${label} format.`);
   }
 
   return { audio, contentType };
+}
+
+export function extractLyriaAudio(payload: unknown, maxBytes = 20 * 1024 * 1024): GeneratedMusic {
+  return extractGeminiAudio(payload, maxBytes, "music");
 }

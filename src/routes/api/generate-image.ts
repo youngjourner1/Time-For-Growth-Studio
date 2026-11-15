@@ -2,7 +2,8 @@ import { createClient } from "@supabase/supabase-js";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
-import { getOpenRouterMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { readImagePayload } from "@/lib/image-generation";
 
 const RequestBody = z.object({
   projectId: z.string().uuid(),
@@ -13,6 +14,7 @@ const RequestBody = z.object({
 });
 
 const BUCKET = "generated-assets";
+const MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status });
@@ -22,82 +24,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-async function readImagePayload(payload: unknown): Promise<{
-  bytes: Uint8Array;
-  contentType: "image/png" | "image/jpeg" | "image/webp";
-} | null> {
-  const body = asRecord(payload);
-  if (!body) return null;
-  const firstData = asRecord(Array.isArray(body["data"]) ? body["data"][0] : undefined);
-  const choices = Array.isArray(body["choices"]) ? body["choices"] : [];
-  const firstChoice = asRecord(choices[0]);
-  const message = asRecord(firstChoice?.["message"]);
-  const parts = Array.isArray(message?.["content"]) ? message["content"] : [];
-  const firstImage = asRecord(
-    Array.isArray(message?.["images"]) ? message["images"][0] : undefined,
-  );
-  const imagePart = parts.find((part) => asRecord(part)?.["type"] === "image_url");
-  const candidate =
-    firstData?.["b64_json"] ??
-    firstData?.["url"] ??
-    asRecord(firstImage?.["image_url"])?.["url"] ??
-    asRecord(asRecord(imagePart)?.["image_url"])?.["url"];
-
-  if (typeof candidate !== "string") return null;
-  let contentType: "image/png" | "image/jpeg" | "image/webp" = "image/png";
-  let base64: string;
-  const dataUri = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(candidate);
-  if (dataUri) {
-    const mediaType = dataUri[1];
-    const encodedImage = dataUri[2];
-    if (mediaType !== "image/png" && mediaType !== "image/jpeg" && mediaType !== "image/webp") {
-      return null;
-    }
-    if (!encodedImage) return null;
-    contentType = mediaType;
-    base64 = encodedImage.replace(/\s/g, "");
-  } else if (firstData?.["b64_json"] === candidate) {
-    // OpenAI-compatible image APIs often return raw base64 in `b64_json`.
-    const mime = firstData?.["media_type"] ?? firstData?.["mime_type"];
-    if (mime === "image/jpeg" || mime === "image/webp" || mime === "image/png") contentType = mime;
-    base64 = candidate.replace(/\s/g, "");
-  } else {
-    // Do not fetch arbitrary provider-returned URLs: that could create an SSRF proxy.
-    return null;
-  }
-
-  // Reject oversized payloads before base64 decoding allocates another copy.
-  if (!base64 || base64.length > 14 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64))
-    return null;
-  let binary: string;
-  try {
-    binary = atob(base64);
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  if (!bytes.length || bytes.length > 10 * 1024 * 1024) return null;
-
-  // Validate the payload signature rather than trusting the MIME type supplied by a provider.
-  const png =
-    bytes.length >= 8 &&
-    [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
-  const jpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  const webp =
-    bytes.length >= 12 &&
-    String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
-    String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
-  if (
-    !(contentType === "image/png" && png) &&
-    !(contentType === "image/jpeg" && jpeg) &&
-    !(contentType === "image/webp" && webp)
-  ) {
-    return null;
-  }
-  return { bytes, contentType };
 }
 
 async function readJsonBodyLimited(request: Request, maxBytes: number): Promise<unknown> {
@@ -126,6 +52,38 @@ async function readJsonBodyLimited(request: Request, maxBytes: number): Promise<
     offset += chunk.byteLength;
   }
   return JSON.parse(new TextDecoder().decode(all));
+}
+
+async function readJsonResponseLimited(response: Response, maxBytes: number): Promise<unknown> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new RangeError("response_too_large");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("empty_response");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new RangeError("response_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 export const Route = createFileRoute("/api/generate-image")({
@@ -180,11 +138,11 @@ export const Route = createFileRoute("/api/generate-image")({
           .select("prefs")
           .eq("user_id", userId)
           .maybeSingle();
-        if (settingsError) return jsonError("Could not load your OpenRouter image settings.", 500);
+        if (settingsError) return jsonError("Could not load your image model settings.", 500);
 
-        let mediaConfig: ReturnType<typeof getOpenRouterMediaConfig>;
+        let mediaConfig: ReturnType<typeof getMediaConfig>;
         try {
-          mediaConfig = getOpenRouterMediaConfig(userSettings?.prefs, "image");
+          mediaConfig = getMediaConfig(userSettings?.prefs, "image");
         } catch (error) {
           return jsonError(
             error instanceof Error ? error.message : "OpenRouter image settings are incomplete.",
@@ -329,20 +287,35 @@ export const Route = createFileRoute("/api/generate-image")({
 
         let upstream: Response;
         try {
-          upstream = await fetch("https://openrouter.ai/api/v1/images", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${mediaConfig.apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: mediaConfig.model,
-              prompt: imagePrompt,
-              aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
-              output_format: "png",
-            }),
-            signal: AbortSignal.timeout(120_000),
-          });
+          upstream =
+            mediaConfig.provider === "gemini"
+              ? await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Api-Revision": "2026-05-20",
+                    "x-goog-api-key": mediaConfig.apiKey,
+                  },
+                  body: JSON.stringify({
+                    model: mediaConfig.model,
+                    input: imagePrompt,
+                  }),
+                  signal: AbortSignal.timeout(120_000),
+                })
+              : await fetch("https://openrouter.ai/api/v1/images", {
+                  method: "POST",
+                  headers: {
+                    Authorization: `Bearer ${mediaConfig.apiKey}`,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    model: mediaConfig.model,
+                    prompt: imagePrompt,
+                    aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
+                    output_format: "png",
+                  }),
+                  signal: AbortSignal.timeout(120_000),
+                });
         } catch {
           return jsonError("The image provider could not be reached. Try again shortly.", 502);
         }
@@ -354,16 +327,26 @@ export const Route = createFileRoute("/api/generate-image")({
               429,
             );
           }
-          console.error(`[generate-image] OpenRouter returned HTTP ${upstream.status}.`);
+          console.error(
+            `[generate-image] ${mediaConfig.provider} returned HTTP ${upstream.status}.`,
+          );
           return jsonError("The image provider could not complete the request.", 502);
         }
 
-        const upstreamPayload = await upstream.json().catch(() => null);
-        const image = await readImagePayload(upstreamPayload);
+        let upstreamPayload: unknown;
+        try {
+          upstreamPayload = await readJsonResponseLimited(upstream, MAX_IMAGE_RESPONSE_BYTES);
+        } catch (error) {
+          if (error instanceof RangeError) {
+            return jsonError("The generated image response exceeded the size limit.", 502);
+          }
+          return jsonError("The image provider returned an invalid response.", 502);
+        }
+        const image = readImagePayload(upstreamPayload);
         if (!image) {
           console.error("[generate-image] Provider returned no supported embedded image payload.");
           return jsonError(
-            "OpenRouter returned an unsupported image response. Choose a model that returns PNG, JPEG, or WebP.",
+            `${mediaConfig.provider === "gemini" ? "Gemini" : "OpenRouter"} returned an unsupported image response. Choose a model that returns PNG, JPEG, or WebP.`,
             502,
           );
         }
@@ -467,7 +450,7 @@ export const Route = createFileRoute("/api/generate-image")({
           user_id: userId,
           project_id: projectId,
           kind: target === "thumbnail" ? "thumbnail_generation" : "image_generation",
-          provider: "OpenRouter",
+          provider: mediaConfig.provider === "gemini" ? "Google Gemini" : "OpenRouter",
           model: mediaConfig.model,
           success: true,
         });

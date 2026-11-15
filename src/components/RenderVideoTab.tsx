@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useServerFn } from "@tanstack/react-start";
+import { useQuery } from "@tanstack/react-query";
 import {
   Film,
   Upload,
@@ -19,7 +20,8 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.functions";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
-import { getProjectBundle } from "@/lib/studio.functions";
+import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
+import { getAiProviderStatus, getProjectBundle } from "@/lib/studio.functions";
 
 type Scene = {
   id: string;
@@ -30,6 +32,8 @@ type Scene = {
   camera?: string | null;
   image_prompt?: string | null;
 };
+
+type VoiceChoice = (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number];
 
 type RenderJob = {
   id: string;
@@ -82,12 +86,20 @@ export function RenderVideoTab({
   const queueVoiceover = useServerFn(startBackgroundVoiceover);
   const readBackgroundStatus = useServerFn(getBackgroundStatus);
   const loadProjectBundle = useServerFn(getProjectBundle);
+  const loadAiProviderStatus = useServerFn(getAiProviderStatus);
+  const { data: aiProviderStatus } = useQuery({
+    queryKey: ["ai-provider-status"],
+    queryFn: () => loadAiProviderStatus(),
+    staleTime: 60_000,
+  });
+  const voiceProvider = aiProviderStatus?.audioProvider === "gemini" ? "gemini" : "openrouter";
+  const availableVoices = voiceProvider === "gemini" ? GEMINI_TTS_VOICES : OPENROUTER_VOICES;
 
   // Voiceover state
   const [voiceoverFile, setVoiceoverFile] = useState<File | null>(null);
   const [voiceoverUrl, setVoiceoverUrl] = useState<string | null>(null);
   const [voiceoverDuration, setVoiceoverDuration] = useState<number | null>(null);
-  const [voiceChoice, setVoiceChoice] = useState<(typeof OPENROUTER_VOICES)[number]>("alloy");
+  const [voiceChoice, setVoiceChoice] = useState<VoiceChoice>("alloy");
   const [isQueueingVoiceover, setIsQueueingVoiceover] = useState(false);
   const [isGeneratingVoiceover, setIsGeneratingVoiceover] = useState(false);
   const [voiceoverJobMessage, setVoiceoverJobMessage] = useState("");
@@ -132,12 +144,6 @@ export function RenderVideoTab({
   }, [projectId]);
 
   useEffect(() => {
-    if (
-      initialVoiceover?.voice &&
-      OPENROUTER_VOICES.includes(initialVoiceover.voice as (typeof OPENROUTER_VOICES)[number])
-    ) {
-      setVoiceChoice(initialVoiceover.voice as (typeof OPENROUTER_VOICES)[number]);
-    }
     if (!initialVoiceover?.audio_url) return;
 
     let cancelled = false;
@@ -169,7 +175,13 @@ export function RenderVideoTab({
     return () => {
       cancelled = true;
     };
-  }, [initialVoiceover?.audio_url, initialVoiceover?.voice, projectId]);
+  }, [initialVoiceover?.audio_url, projectId]);
+
+  useEffect(() => {
+    setVoiceChoice(
+      availableVoices.find((voice) => voice === initialVoiceover?.voice) ?? availableVoices[0]!,
+    );
+  }, [initialVoiceover?.voice, availableVoices]);
 
   useEffect(() => {
     let cancelled = false;
@@ -238,7 +250,7 @@ export function RenderVideoTab({
           const audio = new Audio();
           audio.src = url;
           audio.onloadedmetadata = () => setVoiceoverDuration(audio.duration);
-          setVoiceoverJobMessage("OpenRouter voiceover is ready.");
+          setVoiceoverJobMessage("Voiceover is ready.");
           setIsGeneratingVoiceover(false);
         }
       } catch (error) {
@@ -702,13 +714,14 @@ export function RenderVideoTab({
               <span className="text-xs font-medium text-muted-foreground">Preset voice</span>
               <select
                 value={voiceChoice}
-                onChange={(event) =>
-                  setVoiceChoice(event.target.value as (typeof OPENROUTER_VOICES)[number])
-                }
+                onChange={(event) => {
+                  const voice = availableVoices.find((option) => option === event.target.value);
+                  if (voice) setVoiceChoice(voice);
+                }}
                 disabled={isGeneratingVoiceover || isQueueingVoiceover}
                 className="rounded-md border border-border bg-card p-2 text-xs"
               >
-                {OPENROUTER_VOICES.map((voice) => (
+                {availableVoices.map((voice) => (
                   <option key={voice} value={voice}>
                     {voice}
                   </option>
@@ -734,15 +747,15 @@ export function RenderVideoTab({
                 ? "Queueing voiceover…"
                 : isGeneratingVoiceover
                   ? "Generating voiceover…"
-                  : "Generate with OpenRouter"}
+                  : `Generate with ${voiceProvider === "gemini" ? "Gemini" : "OpenRouter"}`}
             </button>
             {voiceoverJobMessage && (
               <span className="text-[11px] text-muted-foreground">{voiceoverJobMessage}</span>
             )}
             <p className="text-[11px] text-muted-foreground">
-              Uses saved scene narration and your OpenRouter audio model. Generation may incur
-              charges; available preset voices vary by model. OpenRouter does not support voice
-              cloning.
+              Uses saved scene narration and the selected{" "}
+              {voiceProvider === "gemini" ? "Gemini" : "OpenRouter"} audio model. Generation may
+              incur charges; available preset voices vary by provider and model.
             </p>
           </div>
 

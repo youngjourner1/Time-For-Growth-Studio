@@ -2,12 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Json } from "@/integrations/supabase/types";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
+import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
+import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
 import { z } from "zod";
 
 const Input = z.object({ projectId: z.string().uuid() });
 const VoiceoverInput = z.object({
   projectId: z.string().uuid(),
-  voice: z.enum(OPENROUTER_VOICES),
+  voice: z.enum([...OPENROUTER_VOICES, ...GEMINI_TTS_VOICES]),
 });
 
 export const startBackgroundVoiceover = createServerFn({ method: "POST" })
@@ -38,34 +40,15 @@ export const startBackgroundVoiceover = createServerFn({ method: "POST" })
 
     const prefs = settings?.prefs;
     if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
-      throw new Error("Choose an OpenRouter audio key and model in Settings first.");
+      throw new Error("Choose an audio provider key and model in Settings first.");
     }
-    const savedPrefs = prefs as Record<string, unknown>;
-    const keyId = savedPrefs["openrouter_audio_key_id"];
-    const model = savedPrefs["openrouter_audio_model"];
-    const keys = savedPrefs["custom_ai_keys"];
-    const selectedKey = Array.isArray(keys)
-      ? keys.find(
-          (item): item is Record<string, unknown> =>
-            Boolean(item) &&
-            typeof item === "object" &&
-            !Array.isArray(item) &&
-            (item as Record<string, unknown>)["id"] === keyId &&
-            (item as Record<string, unknown>)["provider"] === "openrouter",
-        )
-      : null;
-    if (typeof keyId !== "string" || !keyId || typeof model !== "string" || !model.trim()) {
-      throw new Error("Choose an OpenRouter audio key and model in Settings first.");
-    }
-    if (
-      !selectedKey ||
-      selectedKey["enabled"] === false ||
-      typeof selectedKey["apiKey"] !== "string" ||
-      !selectedKey["apiKey"].trim()
-    ) {
-      throw new Error(
-        "The selected OpenRouter audio key is unavailable. Choose an enabled key in Settings.",
-      );
+    const audioConfig = getMediaConfig(prefs, "audio");
+    const supportedVoice =
+      audioConfig.provider === "gemini"
+        ? GEMINI_TTS_VOICES.includes(data.voice as (typeof GEMINI_TTS_VOICES)[number])
+        : OPENROUTER_VOICES.includes(data.voice as (typeof OPENROUTER_VOICES)[number]);
+    if (!supportedVoice) {
+      throw new Error(`Choose a ${audioConfig.provider} preset voice in the Render tab.`);
     }
 
     const backgroundTask = {

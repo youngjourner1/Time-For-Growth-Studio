@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import { extractLyriaAudio } from "@/lib/music-generation";
+import { getGeminiMusicConfig } from "@/lib/openrouter-media-settings.server";
 
 const RequestBody = z.object({ projectId: z.string().uuid() });
 const MAX_RESPONSE_BYTES = 28 * 1024 * 1024;
@@ -153,20 +154,14 @@ export const Route = createFileRoute("/api/generate-music")({
           settings?.prefs && typeof settings.prefs === "object" && !Array.isArray(settings.prefs)
             ? (settings.prefs as Record<string, unknown>)
             : {};
-        const savedKeys = Array.isArray(prefs["custom_ai_keys"]) ? prefs["custom_ai_keys"] : [];
-        const geminiKey = savedKeys.find(
-          (item): item is Record<string, unknown> =>
-            Boolean(item) &&
-            typeof item === "object" &&
-            !Array.isArray(item) &&
-            (item as Record<string, unknown>)["provider"] === "gemini" &&
-            (item as Record<string, unknown>)["enabled"] !== false &&
-            typeof (item as Record<string, unknown>)["apiKey"] === "string" &&
-            Boolean(((item as Record<string, unknown>)["apiKey"] as string).trim()),
-        );
-        const apiKey = geminiKey?.["apiKey"];
-        if (typeof apiKey !== "string" || !apiKey.trim()) {
-          return jsonError("Add an enabled Gemini API key in Settings to generate music.", 503);
+        let musicConfig: ReturnType<typeof getGeminiMusicConfig>;
+        try {
+          musicConfig = getGeminiMusicConfig(prefs);
+        } catch (error) {
+          return jsonError(
+            error instanceof Error ? error.message : "Choose a Gemini music key in Settings.",
+            503,
+          );
         }
 
         const minuteLimit = await admin.rpc("consume_api_rate_limit", {
@@ -224,9 +219,9 @@ export const Route = createFileRoute("/api/generate-music")({
             headers: {
               "Content-Type": "application/json",
               "Api-Revision": "2026-05-20",
-              "x-goog-api-key": apiKey.trim(),
+              "x-goog-api-key": musicConfig.apiKey,
             },
-            body: JSON.stringify({ model: "lyria-3-clip-preview", input: prompt }),
+            body: JSON.stringify({ model: musicConfig.model, input: prompt }),
             signal: AbortSignal.timeout(240_000),
           });
         } catch {
@@ -264,7 +259,7 @@ export const Route = createFileRoute("/api/generate-music")({
           project_id: parsed.data.projectId,
           kind: "music_generation",
           provider: "Google Gemini",
-          model: "lyria-3-clip-preview",
+          model: musicConfig.model,
           success: true,
         });
         if (usageError) console.error("[generate-music] Could not record generation usage.");

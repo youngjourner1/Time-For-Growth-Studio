@@ -3,6 +3,25 @@ export type OpenRouterModelOption = {
   name: string;
 };
 
+export function parseOpenAiCompatibleModelCatalog(payload: unknown): OpenRouterModelOption[] {
+  if (!isRecord(payload) || !Array.isArray(payload["data"])) {
+    throw new Error("The provider returned an invalid model catalog.");
+  }
+
+  const seen = new Set<string>();
+  return payload["data"]
+    .flatMap((value): OpenRouterModelOption[] => {
+      if (!isRecord(value)) return [];
+      const id = typeof value["id"] === "string" ? value["id"].trim() : "";
+      if (!id || seen.has(id)) return [];
+      const name =
+        typeof value["name"] === "string" && value["name"].trim() ? value["name"].trim() : id;
+      seen.add(id);
+      return [{ id, name }];
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

@@ -13,8 +13,9 @@ import {
 } from "./pipeline.functions";
 
 import { advanceStandaloneShortOnce } from "./standalone-shorts.server";
-import { generateOpenRouterVoiceover } from "./voiceover.server";
+import { generateVoiceover } from "./voiceover.server";
 import { OPENROUTER_VOICES } from "./openrouter-voices";
+import { GEMINI_TTS_VOICES } from "./gemini-models";
 
 const LOCK_SECONDS = 150;
 const HEARTBEAT_MS = 25_000;
@@ -83,20 +84,21 @@ async function advanceOnce(
     const requestId = task["requestId"];
     if (
       typeof voice !== "string" ||
-      !OPENROUTER_VOICES.includes(voice as (typeof OPENROUTER_VOICES)[number]) ||
+      (!OPENROUTER_VOICES.includes(voice as (typeof OPENROUTER_VOICES)[number]) &&
+        !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number])) ||
       typeof requestId !== "string" ||
       !requestId
     ) {
       throw new Error("The queued voiceover task is invalid. Queue it again from the Render tab.");
     }
-    await generateOpenRouterVoiceover(
+    await generateVoiceover(
       ctx,
       projectId,
-      voice as (typeof OPENROUTER_VOICES)[number],
+      voice as (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number],
       requestId,
     );
     await setPipelineKey(ctx, projectId, "background_task", undefined, lockToken);
-    return { done: true, note: "OpenRouter voiceover ready" };
+    return { done: true, note: "Voiceover ready" };
   }
 
   const state = await getResumeStateCore({ context: ctx, data });

@@ -1,16 +1,51 @@
 import type { CoreCtx } from "@/lib/pipeline.functions";
 import { collectOpenRouterAudio } from "@/lib/openrouter-audio";
-import { getOpenRouterMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { extractGeminiAudio } from "@/lib/music-generation";
 import type { OpenRouterVoice } from "@/lib/openrouter-voices";
+import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
+import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 
 const BUCKET = "generated-assets";
 const AUDIO_LIMIT = 50 * 1024 * 1024;
 const MAX_SCRIPT_LENGTH = 24_000;
 
-export async function generateOpenRouterVoiceover(
+async function readJsonResponseLimited(response: Response, maxBytes: number): Promise<unknown> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new RangeError("response_too_large");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("empty_response");
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new RangeError("response_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+export async function generateVoiceover(
   ctx: CoreCtx,
   projectId: string,
-  voice: OpenRouterVoice,
+  voice: OpenRouterVoice | (typeof GEMINI_TTS_VOICES)[number],
   requestId: string,
 ) {
   const { data: checkpoint, error: checkpointError } = await ctx.supabase
@@ -28,8 +63,15 @@ export async function generateOpenRouterVoiceover(
     .select("prefs")
     .eq("user_id", ctx.userId)
     .maybeSingle();
-  if (settingsError) throw new Error("Could not load your OpenRouter voice settings.");
-  const config = getOpenRouterMediaConfig(settings?.prefs, "audio");
+  if (settingsError) throw new Error("Could not load your voice model settings.");
+  const config = getMediaConfig(settings?.prefs, "audio");
+  if (
+    (config.provider === "openrouter" && !OPENROUTER_VOICES.includes(voice as OpenRouterVoice)) ||
+    (config.provider === "gemini" &&
+      !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number]))
+  ) {
+    throw new Error("The selected voice is not supported by the configured audio provider.");
+  }
 
   const minuteLimit = await ctx.supabase.rpc("consume_api_rate_limit", {
     _user_id: ctx.userId,
@@ -75,58 +117,115 @@ export async function generateOpenRouterVoiceover(
     throw new Error("The scene narration is too long for one voiceover. Shorten it and try again.");
   }
 
-  let upstream: Response;
-  try {
-    upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: config.model,
-        messages: [
-          {
-            role: "user",
-            content: [
-              "Generate a natural spoken voiceover reading the narration below exactly. Do not summarize, omit, or add words. Use clear pacing and a warm, engaging delivery.",
-              script,
-            ].join("\n\n"),
-          },
-        ],
-        modalities: ["text", "audio"],
-        audio: { voice, format: "wav" },
-        stream: true,
-      }),
-      signal: AbortSignal.timeout(240_000),
-    });
-  } catch {
-    throw new Error("OpenRouter could not be reached. Try again shortly.");
-  }
-  if (!upstream.ok) {
-    if (upstream.status === 429)
-      throw new Error("OpenRouter is rate-limiting voice requests. Try again shortly.");
-    throw new Error(
-      "OpenRouter could not generate the voiceover. Check the selected model and account credits.",
-    );
+  let generatedAudio: { audio: Uint8Array; contentType: "audio/mpeg" | "audio/wav" };
+  if (config.provider === "gemini") {
+    let upstream: Response;
+    try {
+      upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Api-Revision": "2026-05-20",
+          "x-goog-api-key": config.apiKey,
+        },
+        body: JSON.stringify({
+          model: config.model,
+          input: [
+            {
+              type: "user_input",
+              content: [
+                {
+                  type: "text",
+                  text: script,
+                  annotations: [
+                    {
+                      type: "speech_metadata",
+                      style: "Warm, clear, engaging narration with natural pacing.",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: { speech_config: [{ voice }] },
+        }),
+        signal: AbortSignal.timeout(240_000),
+      });
+    } catch {
+      throw new Error("Gemini could not be reached. Try again shortly.");
+    }
+    let payload: unknown;
+    try {
+      payload = await readJsonResponseLimited(upstream, AUDIO_LIMIT + 2 * 1024 * 1024);
+    } catch (error) {
+      if (error instanceof RangeError) throw new Error("Gemini voiceover exceeded the size limit.");
+      throw new Error("Gemini returned an invalid voiceover response.");
+    }
+    if (!upstream.ok) {
+      if (upstream.status === 429)
+        throw new Error("Gemini is rate-limiting voice requests. Try again shortly.");
+      throw new Error("Gemini could not generate the voiceover. Check the model and key access.");
+    }
+    generatedAudio = extractGeminiAudio(payload, AUDIO_LIMIT, "voiceover");
+  } else {
+    let upstream: Response;
+    try {
+      upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: config.model,
+          messages: [
+            {
+              role: "user",
+              content: [
+                "Generate a natural spoken voiceover reading the narration below exactly. Do not summarize, omit, or add words. Use clear pacing and a warm, engaging delivery.",
+                script,
+              ].join("\n\n"),
+            },
+          ],
+          modalities: ["text", "audio"],
+          audio: { voice, format: "wav" },
+          stream: true,
+        }),
+        signal: AbortSignal.timeout(240_000),
+      });
+    } catch {
+      throw new Error("OpenRouter could not be reached. Try again shortly.");
+    }
+    if (!upstream.ok) {
+      if (upstream.status === 429)
+        throw new Error("OpenRouter is rate-limiting voice requests. Try again shortly.");
+      throw new Error(
+        "OpenRouter could not generate the voiceover. Check the selected model and account credits.",
+      );
+    }
+    try {
+      generatedAudio = {
+        ...(await collectOpenRouterAudio(upstream, AUDIO_LIMIT)),
+        contentType: "audio/wav",
+      };
+    } catch (error) {
+      throw new Error(
+        error instanceof Error ? error.message : "OpenRouter returned invalid audio.",
+      );
+    }
   }
 
-  let audio: Uint8Array;
-  try {
-    audio = (await collectOpenRouterAudio(upstream, AUDIO_LIMIT)).audio;
-  } catch (error) {
-    throw new Error(error instanceof Error ? error.message : "OpenRouter returned invalid audio.");
-  }
-
-  const objectPath = `${ctx.userId}/${projectId}/voiceovers/${crypto.randomUUID()}.wav`;
-  const audioBody = audio.buffer.slice(
-    audio.byteOffset,
-    audio.byteOffset + audio.byteLength,
+  const extension = generatedAudio.contentType === "audio/wav" ? "wav" : "mp3";
+  const objectPath = `${ctx.userId}/${projectId}/voiceovers/${crypto.randomUUID()}.${extension}`;
+  const audioBody = generatedAudio.audio.buffer.slice(
+    generatedAudio.audio.byteOffset,
+    generatedAudio.audio.byteOffset + generatedAudio.audio.byteLength,
   ) as ArrayBuffer;
   const { error: uploadError } = await ctx.supabase.storage
     .from(BUCKET)
     .upload(objectPath, audioBody, {
-      contentType: "audio/wav",
+      contentType: generatedAudio.contentType,
       upsert: false,
       cacheControl: "31536000",
     });
@@ -152,7 +251,7 @@ export async function generateOpenRouterVoiceover(
     ? await ctx.supabase
         .from("voiceovers")
         .update({
-          provider: "OpenRouter",
+          provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
           voice,
           speed: 1,
           status: "COMPLETED",
@@ -166,7 +265,7 @@ export async function generateOpenRouterVoiceover(
         .from("voiceovers")
         .insert({
           project_id: projectId,
-          provider: "OpenRouter",
+          provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
           voice,
           speed: 1,
           status: "COMPLETED",
@@ -211,7 +310,7 @@ export async function generateOpenRouterVoiceover(
     user_id: ctx.userId,
     project_id: projectId,
     kind: "voiceover_generation",
-    provider: "OpenRouter",
+    provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
     model: config.model,
     success: true,
   });
