@@ -14,7 +14,11 @@ export const PIPELINE_STEPS: Step[] = [
   { key: "script", label: "Writing the script", state: "waiting" },
   { key: "fact_check", label: "Fact-checking the claims", state: "waiting" },
   { key: "storyboard", label: "Building the storyboard", state: "waiting" },
-  { key: "metadata", label: "YouTube title, description, tags, hashtags, chapters", state: "waiting" },
+  {
+    key: "metadata",
+    label: "YouTube title, description, tags, hashtags, chapters",
+    state: "waiting",
+  },
   { key: "shorts", label: "Create 3 short-form video packages", state: "waiting" },
   { key: "captions", label: "Captions file", state: "waiting" },
   { key: "qc", label: "Final quality control", state: "waiting" },
@@ -101,7 +105,6 @@ export function usePipelineRunner() {
         if (st.status === "failed") throw new Error(st.error ?? "A step kept failing.");
         if (st.status !== "running") return false;
         await sleep(4000);
-        await start({ data: { projectId, nudge: true } }).catch(() => {});
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
@@ -117,7 +120,9 @@ export function usePipelineRunner() {
 export function isIncomplete(pipeline: Record<string, unknown> | null | undefined) {
   const p = pipeline ?? {};
   if (p["type"] === "standalone_short") {
-    return STANDALONE_SHORT_KEYS.some((k) => !p[k] || (k === "short_qc" && p[k] === "NEEDS_ATTENTION"));
+    return STANDALONE_SHORT_KEYS.some(
+      (k) => !p[k] || (k === "short_qc" && p[k] === "NEEDS_ATTENTION"),
+    );
   }
   return PIPELINE_KEYS.some((k) => !p[k] || (k === "qc" && p[k] === "NEEDS_ATTENTION"));
 }

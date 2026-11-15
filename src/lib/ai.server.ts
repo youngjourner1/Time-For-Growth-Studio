@@ -1,9 +1,9 @@
-import { normalizeGeminiModel } from "./gemini-model";
+import { normalizeGeminiModel } from "./gemini-model.ts";
 
 /**
  * Writing AI with provider rotation and optional local fallback.
  * Order: configured Gemini → configured OpenRouter models → configured local Ollama.
- * Paid OpenAI/Lovable providers are opt-in via AI_ALLOW_PAID_FALLBACK=true.
+ * Paid OpenAI fallback is opt-in via AI_ALLOW_PAID_FALLBACK=true.
  * Multiple keys per provider are supported via numbered suffixes or comma-separated values.
  * Transient errors retry with backoff, then move to the next configured provider.
  */
@@ -86,7 +86,10 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
     default:
       return {
         name: `Custom (${model})`,
-        url: (config.baseUrl?.trim() || "http://localhost:11434/v1/chat/completions").replace(/\/$/, ""),
+        url: (config.baseUrl?.trim() || "http://localhost:11434/v1/chat/completions").replace(
+          /\/$/,
+          "",
+        ),
         model: model || "default",
         key: key || undefined,
         jsonMode: true,
@@ -107,8 +110,6 @@ export async function loadUserCustomProviders(supabase: any, userId: string): Pr
     .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
     .map(createProviderFromConfig);
 }
-
-export const CHAT_MODEL = "openai/gpt-6-astra";
 
 const DEFAULT_OPENROUTER_MODELS = ["google/gemma-3-27b-it"];
 
@@ -194,22 +195,11 @@ export function providers(customProviders: Provider[] = []): Provider[] {
         jsonMode: true,
       });
     }
-    const lovable = process.env["LOVABLE_API_KEY"];
-    if (lovable) {
-      list.push({
-        name: "Lovable AI (paid fallback enabled)",
-        url: "https://ai.gateway.lovable.dev/v1/chat/completions",
-        model: CHAT_MODEL,
-        key: lovable,
-        jsonMode: true,
-        extraBody: { reasoning_effort: "low" },
-      });
-    }
   }
 
   if (!list.length) {
     throw new Error(
-      "No AI provider is configured. Add GEMINI_API_KEY or OPENROUTER_API_KEY, or configure OLLAMA_BASE_URL. OpenAI and Lovable AI require AI_ALLOW_PAID_FALLBACK=true.",
+      "No AI provider is configured. Add GEMINI_API_KEY or OPENROUTER_API_KEY, or configure OLLAMA_BASE_URL. OpenAI requires AI_ALLOW_PAID_FALLBACK=true.",
     );
   }
   return list;
@@ -229,8 +219,14 @@ export function friendlyError(status: number, message?: string) {
 }
 
 class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  readonly status: number;
+
+  constructor(
+    status: number,
+    message: string,
+  ) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -253,15 +249,22 @@ function extractJson(text: string): unknown {
 }
 
 function errMsg(body: unknown): string | undefined {
-  const b = (Array.isArray(body) ? body[0] : body) as
-    | { message?: string; error?: { message?: string } | string; detail?: string }
-    | null;
+  const b = (Array.isArray(body) ? body[0] : body) as {
+    message?: string;
+    error?: { message?: string } | string;
+    detail?: string;
+  } | null;
   if (!b) return undefined;
   return typeof b.error === "string" ? b.error : (b.error?.message ?? b.message ?? b.detail);
 }
 
 /** A small runtime validator for the subset of JSON Schema used by our pipeline prompts. */
-function schemaIssue(value: unknown, schema: Record<string, any>, path = "$", depth = 0): string | null {
+function schemaIssue(
+  value: unknown,
+  schema: Record<string, any>,
+  path = "$",
+  depth = 0,
+): string | null {
   if (depth > 20) return `${path} is nested too deeply`;
   if (Array.isArray(schema.enum) && !schema.enum.some((allowed: unknown) => allowed === value)) {
     return `${path} is not an allowed value`;
@@ -269,7 +272,8 @@ function schemaIssue(value: unknown, schema: Record<string, any>, path = "$", de
 
   switch (schema.type) {
     case "object": {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return `${path} must be an object`;
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        return `${path} must be an object`;
       const object = value as Record<string, unknown>;
       for (const key of (schema.required ?? []) as string[]) {
         if (!(key in object)) return `${path}.${key} is required`;
@@ -289,8 +293,10 @@ function schemaIssue(value: unknown, schema: Record<string, any>, path = "$", de
     }
     case "array": {
       if (!Array.isArray(value)) return `${path} must be an array`;
-      if (typeof schema.minItems === "number" && value.length < schema.minItems) return `${path} has too few items`;
-      if (typeof schema.maxItems === "number" && value.length > schema.maxItems) return `${path} has too many items`;
+      if (typeof schema.minItems === "number" && value.length < schema.minItems)
+        return `${path} has too few items`;
+      if (typeof schema.maxItems === "number" && value.length > schema.maxItems)
+        return `${path} has too many items`;
       if (schema.items) {
         for (let i = 0; i < value.length; i++) {
           const issue = schemaIssue(value[i], schema.items, `${path}[${i}]`, depth + 1);
@@ -301,13 +307,19 @@ function schemaIssue(value: unknown, schema: Record<string, any>, path = "$", de
     }
     case "string":
       if (typeof value !== "string") return `${path} must be a string`;
-      if (typeof schema.minLength === "number" && value.length < schema.minLength) return `${path} is too short`;
-      if (typeof schema.maxLength === "number" && value.length > schema.maxLength) return `${path} is too long`;
+      if (typeof schema.minLength === "number" && value.length < schema.minLength)
+        return `${path} is too short`;
+      if (typeof schema.maxLength === "number" && value.length > schema.maxLength)
+        return `${path} is too long`;
       return null;
     case "integer":
-      return typeof value === "number" && Number.isInteger(value) ? null : `${path} must be an integer`;
+      return typeof value === "number" && Number.isInteger(value)
+        ? null
+        : `${path} must be an integer`;
     case "number":
-      return typeof value === "number" && Number.isFinite(value) ? null : `${path} must be a finite number`;
+      return typeof value === "number" && Number.isFinite(value)
+        ? null
+        : `${path} must be a finite number`;
     case "boolean":
       return typeof value === "boolean" ? null : `${path} must be a boolean`;
     default:
@@ -334,7 +346,7 @@ async function callOnce(
         { role: "system", content: system },
         { role: "user", content: input },
       ],
-      ...(options.jsonMode ?? p.jsonMode ? { response_format: { type: "json_object" } } : {}),
+      ...((options.jsonMode ?? p.jsonMode) ? { response_format: { type: "json_object" } } : {}),
       ...(p.extraBody ?? {}),
       stream,
     }),
@@ -360,7 +372,8 @@ async function callOnce(
         : Array.isArray(content)
           ? content.map((part) => part.text ?? "").join("")
           : "";
-    if (!text.trim()) throw new HttpError(502, "The AI returned an empty or unrecognized response.");
+    if (!text.trim())
+      throw new HttpError(502, "The AI returned an empty or unrecognized response.");
     return text;
   }
 
@@ -413,8 +426,7 @@ async function callOnce(
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const transient = (e: unknown) =>
-  !(e instanceof HttpError) || e.status === 429 || e.status >= 500;
+const transient = (e: unknown) => !(e instanceof HttpError) || e.status === 429 || e.status >= 500;
 
 export async function testAiProvider(config: CustomAiKeyConfig): Promise<{
   success: boolean;
@@ -471,7 +483,8 @@ export async function callJson<T>(args: {
           throw new HttpError(502, `The response was not valid JSON (${reason.slice(0, 160)}).`);
         }
         const issue = schemaIssue(parsed, args.schema);
-        if (issue) throw new HttpError(502, `The response did not match the required schema (${issue}).`);
+        if (issue)
+          throw new HttpError(502, `The response did not match the required schema (${issue}).`);
         args.onProvider?.({ name: p.name, model: p.model });
         return parsed as T;
       } catch (e) {
@@ -482,7 +495,8 @@ export async function callJson<T>(args: {
       }
     }
     if (providerError) {
-      const reason = providerError instanceof Error ? providerError.message : "Unknown provider error";
+      const reason =
+        providerError instanceof Error ? providerError.message : "Unknown provider error";
       providerFailures.push(`${p.name} (${p.model}): ${reason.slice(0, 240)}`);
     }
   }

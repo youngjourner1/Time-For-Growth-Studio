@@ -13,6 +13,8 @@ import {
 } from "./pipeline.functions";
 
 import { advanceStandaloneShortOnce } from "./standalone-shorts.server";
+import { generateOpenRouterVoiceover } from "./voiceover.server";
+import { OPENROUTER_VOICES } from "./openrouter-voices";
 
 const LOCK_SECONDS = 150;
 const HEARTBEAT_MS = 25_000;
@@ -34,7 +36,8 @@ async function setPipelineKey(
     .eq("bg_lock_token", lockToken)
     .maybeSingle();
   if (readError) throw new Error(`Could not read pipeline checkpoint: ${readError.message}`);
-  if (!data) throw new Error("The background job lock was lost. The job will resume on the next tick.");
+  if (!data)
+    throw new Error("The background job lock was lost. The job will resume on the next tick.");
 
   const pipeline = { ...((data.pipeline ?? {}) as PipelineValue) };
   if (value === undefined) delete pipeline[key];
@@ -48,7 +51,8 @@ async function setPipelineKey(
     .select("id")
     .maybeSingle();
   if (error) throw new Error(`Could not save pipeline checkpoint: ${error.message}`);
-  if (!updated) throw new Error("The background job lock was lost. The job will resume on the next tick.");
+  if (!updated)
+    throw new Error("The background job lock was lost. The job will resume on the next tick.");
 }
 
 /** Runs exactly one unfinished step. Returns a note and whether everything is finished. */
@@ -58,6 +62,43 @@ async function advanceOnce(
   lockToken: string,
 ): Promise<{ done: boolean; note: string }> {
   const data = { projectId };
+  const { data: taskProject, error: taskProjectError } = await ctx.supabase
+    .from("projects")
+    .select("pipeline")
+    .eq("id", projectId)
+    .eq("bg_lock_token", lockToken)
+    .maybeSingle();
+  if (taskProjectError) throw new Error("Could not read the background task.");
+  if (!taskProject) throw new Error("The project or its background lock is no longer available.");
+  const taskPipeline = (taskProject.pipeline ?? {}) as PipelineValue;
+  const backgroundTask = taskPipeline["background_task"];
+  if (
+    backgroundTask &&
+    typeof backgroundTask === "object" &&
+    !Array.isArray(backgroundTask) &&
+    (backgroundTask as Record<string, unknown>)["kind"] === "voiceover"
+  ) {
+    const task = backgroundTask as Record<string, unknown>;
+    const voice = task["voice"];
+    const requestId = task["requestId"];
+    if (
+      typeof voice !== "string" ||
+      !OPENROUTER_VOICES.includes(voice as (typeof OPENROUTER_VOICES)[number]) ||
+      typeof requestId !== "string" ||
+      !requestId
+    ) {
+      throw new Error("The queued voiceover task is invalid. Queue it again from the Render tab.");
+    }
+    await generateOpenRouterVoiceover(
+      ctx,
+      projectId,
+      voice as (typeof OPENROUTER_VOICES)[number],
+      requestId,
+    );
+    await setPipelineKey(ctx, projectId, "background_task", undefined, lockToken);
+    return { done: true, note: "OpenRouter voiceover ready" };
+  }
+
   const state = await getResumeStateCore({ context: ctx, data });
   const p = state.pipeline;
 
@@ -84,7 +125,13 @@ async function advanceOnce(
   if (!p["storyboard"]) {
     const chunk = Number(p["storyboard_next"] ?? 0) || 0;
     const res = await runStoryboardChunkCore({ context: ctx, data: { projectId, chunk } });
-    await setPipelineKey(ctx, projectId, "storyboard_next", res.done ? undefined : chunk + 1, lockToken);
+    await setPipelineKey(
+      ctx,
+      projectId,
+      "storyboard_next",
+      res.done ? undefined : chunk + 1,
+      lockToken,
+    );
     return { done: false, note: `Storyboard batch ${chunk + 1} of ${res.chunks} done` };
   }
   if (!p["metadata"]) {
@@ -165,10 +212,14 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
 
   try {
     while (Date.now() - start < budgetMs) {
-      if (lockLost) throw new Error("The background job lock was lost. The job will resume on the next tick.");
+      if (lockLost)
+        throw new Error("The background job lock was lost. The job will resume on the next tick.");
       try {
         const res = await advanceOnce(workerContext, projectId, lockToken);
-        if (lockLost) throw new Error("The background job lock was lost. The job will resume on the next tick.");
+        if (lockLost)
+          throw new Error(
+            "The background job lock was lost. The job will resume on the next tick.",
+          );
 
         const { data: updated, error } = await workerContext.supabase
           .from("projects")
@@ -184,26 +235,36 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           .select("id")
           .maybeSingle();
         if (error) throw new Error(`Could not save background progress: ${error.message}`);
-        if (!updated) throw new Error("The background job lock was lost. The job will resume on the next tick.");
+        if (!updated)
+          throw new Error(
+            "The background job lock was lost. The job will resume on the next tick.",
+          );
         if (res.done) return;
       } catch (err) {
         if (lockLost) return;
         const message = err instanceof Error ? err.message : "A production step failed.";
         const { data: project, error: readError } = await workerContext.supabase
           .from("projects")
-          .select("bg_attempts")
+          .select("bg_attempts,pipeline")
           .eq("id", projectId)
           .eq("bg_lock_token", lockToken)
           .maybeSingle();
         if (readError || !project) return;
 
         const attempts = (project.bg_attempts ?? 0) + 1;
+        const pipeline = (project.pipeline ?? {}) as PipelineValue;
+        const backgroundTask = pipeline["background_task"];
+        const isVoiceoverTask =
+          backgroundTask !== null &&
+          typeof backgroundTask === "object" &&
+          !Array.isArray(backgroundTask) &&
+          (backgroundTask as Record<string, unknown>)["kind"] === "voiceover";
         const { error: updateError } = await workerContext.supabase
           .from("projects")
           .update({
             bg_attempts: attempts,
             bg_error: message.slice(0, 2000),
-            ...(attempts >= MAX_ATTEMPTS ? { bg_status: "failed" } : {}),
+            ...(isVoiceoverTask || attempts >= MAX_ATTEMPTS ? { bg_status: "failed" } : {}),
           })
           .eq("id", projectId)
           .eq("bg_lock_token", lockToken);

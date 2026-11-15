@@ -7,8 +7,42 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import type { Database } from "@/integrations/supabase/types";
 import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/rendering/importer";
+import { createMotionGraphicMap } from "@/lib/rendering/motion-graphics";
 import { createAndRunRenderJob, getJobState, listRecentJobs } from "@/lib/rendering/worker";
 import type { AspectRatio } from "@/lib/rendering/timeline";
+import { callJson } from "@/lib/ai.server";
+
+const MotionGraphicsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["graphics"],
+  properties: {
+    graphics: {
+      type: "array",
+      minItems: 1,
+      maxItems: 12,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["scene_number", "text"],
+        properties: {
+          scene_number: { type: "integer" },
+          text: { type: "string", minLength: 2, maxLength: 42 },
+        },
+      },
+    },
+  },
+} as const;
+
+type RenderSceneRow = {
+  id: string;
+  scene_number: number;
+  narration?: string | null;
+  duration_seconds?: number | null;
+  camera?: string | null;
+  image_prompt?: string | null;
+  image_url?: string | null;
+};
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status });
@@ -120,6 +154,9 @@ export const Route = createFileRoute("/api/render-video")({
         const aspectRatio = (formData.get("aspectRatio") as AspectRatio) || "16:9";
         const burnCaptions = formData.get("burnCaptions") !== "false";
         const qualityPreset = (formData.get("qualityPreset") as string) || "fast";
+        const audioPolish = formData.get("audioPolish") === "true";
+        const visualPolish = formData.get("visualPolish") === "true";
+        const aiMotionGraphics = formData.get("aiMotionGraphics") === "true";
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const admin = supabaseAdmin as any;
@@ -127,7 +164,7 @@ export const Route = createFileRoute("/api/render-video")({
         // Verify project ownership
         const { data: project, error: projectError } = await admin
           .from("projects")
-          .select("id,user_id,title,topic,duration_minutes,pipeline")
+          .select("id,user_id,title,topic,duration_minutes,pipeline,visual_style")
           .eq("id", projectId)
           .maybeSingle();
 
@@ -148,9 +185,91 @@ export const Route = createFileRoute("/api/render-video")({
           admin.from("captions").select("*").eq("project_id", projectId).maybeSingle(),
         ]);
 
-        const rawScenes = scenesRes.data ?? [];
+        const rawScenes = (scenesRes.data ?? []) as RenderSceneRow[];
         if (rawScenes.length === 0) {
           return jsonError("Project does not have any storyboard scenes to render.", 400);
+        }
+
+        let motionGraphics: Record<number, string> | undefined;
+        if (aiMotionGraphics) {
+          const minuteLimit = await admin.rpc("consume_api_rate_limit", {
+            _user_id: userId,
+            _action: "motion_graphics_generation_minute",
+            _limit: 5,
+            _window_seconds: 60,
+          });
+          if (minuteLimit.error) {
+            console.error("[render-video] Motion graphics rate limiter is unavailable.");
+            return jsonError("AI motion graphics are temporarily unavailable.", 503);
+          }
+          if (minuteLimit.data !== true) {
+            return jsonError("AI motion graphics rate limit reached. Try again shortly.", 429);
+          }
+          const dayLimit = await admin.rpc("consume_api_rate_limit", {
+            _user_id: userId,
+            _action: "motion_graphics_generation_day",
+            _limit: 50,
+            _window_seconds: 86_400,
+          });
+          if (dayLimit.error) {
+            console.error("[render-video] Daily motion graphics rate limiter is unavailable.");
+            return jsonError("AI motion graphics are temporarily unavailable.", 503);
+          }
+          if (dayLimit.data !== true) {
+            return jsonError("Your daily AI motion graphics limit has been reached.", 429);
+          }
+
+          let usedProvider: { name: string; model: string } | undefined;
+          let graphics: { scene_number: number; text: string }[];
+          try {
+            const result = await callJson<{
+              graphics: { scene_number: number; text: string }[];
+            }>({
+              userId,
+              supabase: admin,
+              instructions:
+                "You are a restrained motion-graphics director for short-form and YouTube videos. Create brief, original on-screen takeaway callouts that reinforce the spoken narration without repeating subtitles word for word. Select only the strongest moments. Use plain words only, no emoji, quotation marks, hashtags, unsupported facts, or calls to action. Keep each cue to 2-6 words and suitable for a clean, premium video.",
+              input: JSON.stringify({
+                project_title: String(project.title ?? "").slice(0, 180),
+                topic: String(project.topic ?? "").slice(0, 400),
+                visual_style: String(project.visual_style ?? "").slice(0, 300),
+                scenes: rawScenes.slice(0, 40).map((scene) => ({
+                  scene_number: Number(scene.scene_number),
+                  narration: String(scene.narration ?? "").slice(0, 320),
+                  image_description: String(scene.image_prompt ?? "").slice(0, 220),
+                })),
+                instruction:
+                  "Return 1-12 cues for the most meaningful scenes. Every scene_number must match an input scene. Use concise, specific language that expresses the key idea of that scene.",
+              }),
+              schemaName: "motion_graphics",
+              schema: MotionGraphicsSchema,
+              effort: "low",
+              onProvider: (provider) => {
+                usedProvider = provider;
+              },
+            });
+            graphics = result.graphics;
+            motionGraphics = createMotionGraphicMap(
+              graphics,
+              rawScenes.map((scene) => Number(scene.scene_number)),
+            );
+          } catch (error) {
+            return jsonError(
+              error instanceof Error ? error.message : "Could not create AI motion graphics.",
+              502,
+            );
+          }
+          if (usedProvider) {
+            const { error: usageError } = await admin.from("api_usage").insert({
+              user_id: userId,
+              project_id: projectId,
+              kind: "motion_graphics_generation",
+              provider: usedProvider.name,
+              model: usedProvider.model,
+              success: true,
+            });
+            if (usageError) console.error("[render-video] Could not record graphics usage.");
+          }
         }
 
         // Prepare temporary working directory for this render
@@ -242,12 +361,17 @@ export const Route = createFileRoute("/api/render-video")({
           outputDir: tempJobDir,
           voiceoverFile: voiceoverPath,
           musicFile: musicPath,
+          motionGraphics,
           settingsOverride: {
             aspect_ratio: aspectRatio,
             burn_captions: burnCaptions,
+            audio_polish: audioPolish,
+            visual_polish: visualPolish,
+            ai_motion_graphics: aiMotionGraphics,
             quality_preset: qualityPreset as any,
           },
         });
+        timeline.output_filename = `${renderId}.mp4`;
 
         // Launch render job in background
         const job = await createAndRunRenderJob({ timeline });

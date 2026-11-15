@@ -17,6 +17,7 @@ import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
+import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
 import { Route as ApiYoutubeThumbnailRouteImport } from './routes/api/youtube/thumbnail'
@@ -64,6 +65,11 @@ const ApiGenerateImageRoute = ApiGenerateImageRouteImport.update({
   path: '/api/generate-image',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiGenerateMusicRoute = ApiGenerateMusicRouteImport.update({
+  id: '/api/generate-music',
+  path: '/api/generate-music',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiRenderVideoRoute = ApiRenderVideoRouteImport.update({
   id: '/api/render-video',
   path: '/api/render-video',
@@ -109,6 +115,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -125,6 +132,7 @@ export interface FileRoutesByTo {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -143,6 +151,7 @@ export interface FileRoutesById {
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
+  '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -161,6 +170,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/api/generate-image'
+    | '/api/generate-music'
     | '/api/render-video'
     | '/projects/$id'
     | '/api/youtube/thumbnail'
@@ -177,6 +187,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/api/generate-image'
+    | '/api/generate-music'
     | '/api/render-video'
     | '/projects/$id'
     | '/api/youtube/thumbnail'
@@ -194,6 +205,7 @@ export interface FileRouteTypes {
     | '/_authenticated/settings'
     | '/_authenticated/studio'
     | '/api/generate-image'
+    | '/api/generate-music'
     | '/api/render-video'
     | '/_authenticated/projects/$id'
     | '/api/youtube/thumbnail'
@@ -208,6 +220,7 @@ export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AuthRoute: typeof AuthRoute
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
+  ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
   ApiRenderVideoRoute: typeof ApiRenderVideoRoute
   ApiYoutubeThumbnailRoute: typeof ApiYoutubeThumbnailRoute
   ApiYoutubeUploadRoute: typeof ApiYoutubeUploadRoute
@@ -272,6 +285,13 @@ declare module '@tanstack/react-router' {
       path: '/api/generate-image'
       fullPath: '/api/generate-image'
       preLoaderRoute: typeof ApiGenerateImageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/generate-music': {
+      id: '/api/generate-music'
+      path: '/api/generate-music'
+      fullPath: '/api/generate-music'
+      preLoaderRoute: typeof ApiGenerateMusicRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/render-video': {
@@ -350,6 +370,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AuthRoute: AuthRoute,
   ApiGenerateImageRoute: ApiGenerateImageRoute,
+  ApiGenerateMusicRoute: ApiGenerateMusicRoute,
   ApiRenderVideoRoute: ApiRenderVideoRoute,
   ApiYoutubeThumbnailRoute: ApiYoutubeThumbnailRoute,
   ApiYoutubeUploadRoute: ApiYoutubeUploadRoute,

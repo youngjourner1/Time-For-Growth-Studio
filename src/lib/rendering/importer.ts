@@ -90,6 +90,7 @@ export async function buildTimelineFromBundle({
   outputDir,
   voiceoverFile,
   musicFile,
+  motionGraphics,
   settingsOverride,
 }: {
   bundle: ProjectBundleInput;
@@ -97,6 +98,7 @@ export async function buildTimelineFromBundle({
   outputDir: string;
   voiceoverFile?: string | undefined;
   musicFile?: string | undefined;
+  motionGraphics?: Record<number, string> | undefined;
   settingsOverride?: Partial<RenderSettings> | undefined;
 }): Promise<Timeline> {
   const project = bundle.project;
@@ -237,6 +239,7 @@ export async function buildTimelineFromBundle({
       transition: i === 0 ? "cut" : "crossfade",
       transition_duration_seconds: 0.5,
       caption_text: captionText,
+      motion_graphic_text: motionGraphics?.[sceneNum],
       asset_hash: assetHash,
     });
   }

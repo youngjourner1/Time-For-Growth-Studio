@@ -106,20 +106,28 @@ function Settings() {
           {ai?.paidFallback && (
             <span className="text-muted-foreground">
               {" "}
-              — OpenAI or Lovable AI may be used and can incur charges.
+              — OpenAI may be used and can incur charges.
             </span>
           )}
         </p>
         <p>
           Image generation:{" "}
-          <b>{ai ? (ai.lovableImages ? "Configured" : "Not configured") : "Checking…"}</b>
+          <b>
+            {ai
+              ? ai.openrouterImagesConfigured
+                ? "OpenRouter configured"
+                : "Not configured"
+              : "Checking…"}
+          </b>
         </p>
         <p>
           Voiceover:{" "}
           <b>
-            {prefs.voice_provider && prefs.voice_provider !== "none"
-              ? "Connected"
-              : "Not configured"}
+            {ai
+              ? ai.openrouterVoiceConfigured
+                ? "OpenRouter configured"
+                : "Not configured"
+              : "Checking…"}
           </b>
         </p>
 

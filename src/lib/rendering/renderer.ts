@@ -19,12 +19,20 @@ export type RenderProgressCallback = (progress: {
 /**
  * Computes a unique cache hash for a scene based on its parameters.
  */
-export function getSceneCacheKey(scene: TimelineScene, width: number, height: number, fps: number): string {
+export function getSceneCacheKey(
+  scene: TimelineScene,
+  width: number,
+  height: number,
+  fps: number,
+  visualPolish = false,
+): string {
   const payload = {
     image_hash: scene.asset_hash || scene.image_path,
     duration: scene.duration_seconds,
     camera_motion: scene.camera_motion,
     caption: scene.caption_text,
+    motion_graphic: scene.motion_graphic_text,
+    visual_polish: visualPolish,
     width,
     height,
     fps,
@@ -56,6 +64,7 @@ export async function renderSceneChunk({
   fps,
   cacheDir,
   burnCaptions,
+  visualPolish = false,
 }: {
   scene: TimelineScene;
   width: number;
@@ -63,9 +72,10 @@ export async function renderSceneChunk({
   fps: number;
   cacheDir: string;
   burnCaptions: boolean;
+  visualPolish?: boolean;
 }): Promise<string> {
   await fs.mkdir(cacheDir, { recursive: true });
-  const cacheKey = getSceneCacheKey(scene, width, height, fps);
+  const cacheKey = getSceneCacheKey(scene, width, height, fps, visualPolish);
   const chunkPath = path.join(cacheDir, `chunk_${cacheKey}.mp4`);
 
   // Check cache
@@ -98,18 +108,49 @@ export async function renderSceneChunk({
 
   // Base scale filter prior to zoompan to ensure sufficient resolution
   const preScale = `scale=${width * 1.3}:${height * 1.3}:force_original_aspect_ratio=increase,crop=${width * 1.3}:${height * 1.3}`;
-  let filterChain = `${preScale},${motionFilter},format=yuv420p`;
+  let filterChain = `${preScale},${motionFilter}${
+    visualPolish ? ",eq=contrast=1.04:saturation=1.06,unsharp=5:5:0.25:3:3:0.0" : ""
+  },format=yuv420p`;
 
   // Add drawtext captions if enabled and caption text exists
+  const isPortrait = height > width;
   if (burnCaptions && scene.caption_text?.trim()) {
     const escapedText = escapeDrawText(scene.caption_text.trim());
-    const isPortrait = height > width;
     const fontSize = isPortrait ? Math.round(width * 0.045) : Math.round(height * 0.042);
     const bottomMargin = isPortrait ? Math.round(height * 0.16) : Math.round(height * 0.08);
     const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
 
     const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
     filterChain += `,${drawTextFilter}`;
+  }
+
+  if (scene.motion_graphic_text?.trim()) {
+    const escapedText = escapeDrawText(scene.motion_graphic_text.trim());
+    const fontSize = isPortrait ? Math.round(width * 0.038) : Math.round(height * 0.038);
+    const margin = Math.round(width * 0.055);
+    const top = Math.round(height * 0.075);
+    const visibleFor = Math.min(4.5, Math.max(1, duration - 0.1));
+    const fadeOutStart = Math.max(0, visibleFor - 0.35);
+    const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
+    const slideIn = `if(lt(t,0.35),${margin}-(1-t/0.35)*text_w,${margin})`;
+    const alpha =
+      `if(lt(t,0.35),t/0.35,if(gt(t,${fadeOutStart.toFixed(2)}),` +
+      `(${visibleFor.toFixed(2)}-t)/0.35,1))`;
+    const graphicFilter = [
+      `drawtext=${fontPrefix}text='${escapedText}'`,
+      "fontcolor=white",
+      "bordercolor=black",
+      "borderw=1",
+      `fontsize=${fontSize}`,
+      `x='${slideIn}'`,
+      `y=${top}`,
+      "box=1",
+      "boxcolor=0x172554@0.88",
+      "boxborderw=18",
+      `alpha='${alpha}'`,
+      `enable='between(t,0.1,${visibleFor.toFixed(2)})'`,
+    ].join(":");
+    filterChain += `,${graphicFilter}`;
   }
 
   const args = [
@@ -189,6 +230,7 @@ export async function renderTimeline({
       fps,
       cacheDir,
       burnCaptions: burn_captions,
+      visualPolish: timeline.settings.visual_polish,
     });
     chunkPaths.push(chunk);
   }
@@ -209,14 +251,15 @@ export async function renderTimeline({
   const musicTrack = timeline.audio_tracks.find((t) => t.type === "music");
 
   let finalAudioPath: string | null = null;
-  if (voiceoverTrack?.file_path) {
+  if (voiceoverTrack?.file_path || musicTrack?.file_path) {
     const mixedAudioOut = path.join(cacheDir, "mixed_audio.aac");
     finalAudioPath = await mixAudioTracks({
-      voiceoverPath: voiceoverTrack.file_path,
+      voiceoverPath: voiceoverTrack?.file_path,
       musicPath: musicTrack?.file_path,
       musicVolume: musicTrack?.volume ?? 0.12,
       outputPath: mixedAudioOut,
       targetDuration: timeline.target_duration_seconds,
+      audioPolish: timeline.settings.audio_polish,
     });
   }
 

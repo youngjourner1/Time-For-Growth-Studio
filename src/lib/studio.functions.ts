@@ -1,6 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Json } from "@/integrations/supabase/types";
+import {
+  parseOpenRouterAudioModelCatalog,
+  parseOpenRouterImageModelCatalog,
+  parseOpenRouterModelCatalog,
+} from "@/lib/openrouter-models";
+import { parseGeminiModelCatalog } from "@/lib/gemini-models";
 import { z } from "zod";
 
 const Id = z.object({ id: z.string().uuid() });
@@ -45,17 +51,65 @@ function hasServerKey(...names: string[]): boolean {
   });
 }
 
+async function getSavedProviderKey(
+  supabase: any,
+  userId: string,
+  keyId: string,
+  provider: "gemini" | "openrouter",
+) {
+  const { data: settings, error } = await supabase
+    .from("user_settings")
+    .select("prefs")
+    .eq("user_id", userId)
+    .maybeSingle();
+  fail("Could not load saved AI provider keys", error);
+
+  const prefs = settings?.prefs;
+  if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
+    throw new Error("Saved AI provider settings have an invalid format.");
+  }
+  const keys = (prefs as Record<string, unknown>)["custom_ai_keys"];
+  if (!Array.isArray(keys)) throw new Error("Saved AI provider keys have an invalid format.");
+  const savedKey = keys.find(
+    (item): item is Record<string, unknown> =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      (item as Record<string, unknown>)["id"] === keyId,
+  );
+  if (!savedKey || savedKey["provider"] !== provider || savedKey["enabled"] === false) {
+    throw new Error(
+      `The saved ${provider === "gemini" ? "Gemini" : "OpenRouter"} key could not be found or is disabled.`,
+    );
+  }
+  const apiKey = savedKey["apiKey"];
+  if (typeof apiKey !== "string" || !apiKey.trim()) {
+    throw new Error(
+      `The saved ${provider === "gemini" ? "Gemini" : "OpenRouter"} key has no API key configured.`,
+    );
+  }
+  return apiKey;
+}
+
 export const getAiProviderStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     let customKeys: any[] = [];
+    let savedPrefs: Record<string, unknown> = {};
     try {
       const { data: userSettings } = await context.supabase
         .from("user_settings")
         .select("prefs")
         .eq("user_id", context.userId)
         .maybeSingle();
-      customKeys = ((userSettings?.prefs as any)?.custom_ai_keys ?? []) as any[];
+      if (
+        userSettings?.prefs &&
+        typeof userSettings.prefs === "object" &&
+        !Array.isArray(userSettings.prefs)
+      ) {
+        savedPrefs = userSettings.prefs as Record<string, unknown>;
+      }
+      customKeys = (savedPrefs["custom_ai_keys"] ?? []) as any[];
     } catch {
       // Fallback if settings table query fails
     }
@@ -82,7 +136,24 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
         Boolean(process.env["OLLAMA_BASE_URL"]?.trim()) ||
         enabledCustom.some((k) => k.provider === "custom"),
       paidFallback,
-      lovableImages: Boolean(process.env["LOVABLE_API_KEY"]?.trim()),
+      openrouterImagesConfigured:
+        typeof savedPrefs["openrouter_image_key_id"] === "string" &&
+        Boolean((savedPrefs["openrouter_image_key_id"] as string).trim()) &&
+        typeof savedPrefs["openrouter_image_model"] === "string" &&
+        Boolean((savedPrefs["openrouter_image_model"] as string).trim()) &&
+        enabledCustom.some(
+          (key) =>
+            key.id === savedPrefs["openrouter_image_key_id"] && key.provider === "openrouter",
+        ),
+      openrouterVoiceConfigured:
+        typeof savedPrefs["openrouter_audio_key_id"] === "string" &&
+        Boolean((savedPrefs["openrouter_audio_key_id"] as string).trim()) &&
+        typeof savedPrefs["openrouter_audio_model"] === "string" &&
+        Boolean((savedPrefs["openrouter_audio_model"] as string).trim()) &&
+        enabledCustom.some(
+          (key) =>
+            key.id === savedPrefs["openrouter_audio_key_id"] && key.provider === "openrouter",
+        ),
       customKeysCount: enabledCustom.length,
       customProviders: enabledCustom.map((k) => k.label || `${k.provider} (${k.model})`),
     };
@@ -111,6 +182,120 @@ export const testAiKey = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { testAiProvider } = await import("@/lib/ai.server");
     return await testAiProvider(data as any);
+  });
+
+export const getOpenRouterModels = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async () => {
+    const response = await fetch("https://openrouter.ai/api/v1/models", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load the OpenRouter model catalog (${response.status}).`);
+    }
+    return parseOpenRouterModelCatalog(await response.json());
+  });
+
+export const getGeminiModels = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      "gemini",
+    );
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      {
+        headers: { Accept: "application/json", "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Could not load the Gemini model catalog (${response.status}).`);
+    }
+    return parseGeminiModelCatalog(await response.json());
+  });
+
+export const getOpenRouterImageModels = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async () => {
+    const response = await fetch("https://openrouter.ai/api/v1/images/models", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load the OpenRouter image model catalog (${response.status}).`);
+    }
+    return parseOpenRouterImageModelCatalog(await response.json());
+  });
+
+export const getOpenRouterAudioModels = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async () => {
+    const response = await fetch("https://openrouter.ai/api/v1/models?output_modalities=audio", {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load the OpenRouter audio model catalog (${response.status}).`);
+    }
+    return parseOpenRouterAudioModelCatalog(await response.json());
+  });
+
+export const testSavedGeminiModel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        keyId: z.string().min(1).max(100),
+        model: z.string().trim().min(1).max(200),
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      "gemini",
+    );
+    const { testAiProvider } = await import("@/lib/ai.server");
+    return testAiProvider({
+      id: data.keyId,
+      provider: "gemini",
+      model: data.model,
+      apiKey,
+    });
+  });
+
+export const testSavedOpenRouterModel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        keyId: z.string().min(1).max(100),
+        model: z.string().trim().min(1).max(200),
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const apiKey = await getSavedProviderKey(
+      context.supabase,
+      context.userId,
+      data.keyId,
+      "openrouter",
+    );
+    const { testAiProvider } = await import("@/lib/ai.server");
+    return testAiProvider({
+      id: data.keyId,
+      provider: "openrouter",
+      model: data.model,
+      apiKey,
+    });
   });
 
 /* ------------------------------ workspace ------------------------------ */
@@ -599,7 +784,7 @@ export const getProjectBundle = createServerFn({ method: "POST" })
 
     // Image objects are private in Storage. Convert internal references (and legacy
     // Supabase URLs) into short-lived URLs only after project ownership has been checked.
-    const storageBase = import.meta.env.VITE_SUPABASE_URL || process.env["SUPABASE_URL"];
+    const storageBase = import.meta.env["VITE_SUPABASE_URL"] || process.env["SUPABASE_URL"];
     let storageOrigin = "";
     if (storageBase) {
       try {
@@ -658,6 +843,29 @@ export const getProjectBundle = createServerFn({ method: "POST" })
       Promise.all((scenes.data ?? []).map(signPrivateAsset)),
       Promise.all((thumbs.data ?? []).map(signPrivateAsset)),
     ]);
+    const voiceRow = voice.data;
+    let privateVoiceover:
+      | (NonNullable<typeof voiceRow> & {
+          audio_storage_ref?: string | null;
+        })
+      | null = voiceRow ? { ...voiceRow } : null;
+    const voicePath = voiceRow?.audio_url?.startsWith("storage://generated-assets/")
+      ? voiceRow.audio_url.slice("storage://generated-assets/".length)
+      : "";
+    if (
+      voiceRow &&
+      voicePath.startsWith(`${context.userId}/${id}/voiceovers/`) &&
+      !voicePath.includes("..")
+    ) {
+      const { data: signedVoiceover, error: signedVoiceoverError } = await context.supabase.storage
+        .from("generated-assets")
+        .createSignedUrl(voicePath, 60 * 60);
+      privateVoiceover = {
+        ...voiceRow,
+        audio_url: signedVoiceoverError ? null : (signedVoiceover?.signedUrl ?? null),
+        audio_storage_ref: `storage://generated-assets/${voicePath}`,
+      };
+    }
 
     const { data: channel, error: channelError } = project.data.channel_id
       ? await context.supabase
@@ -690,7 +898,7 @@ export const getProjectBundle = createServerFn({ method: "POST" })
       thumbnails: privateThumbnails,
       qualityChecks: qc.data ?? [],
       captions: captions.data,
-      voiceover: voice.data,
+      voiceover: privateVoiceover,
     };
   });
 
@@ -823,7 +1031,7 @@ export const updateScene = createServerFn({ method: "POST" })
       fail("Could not invalidate old quality checks", qcError);
       fail("Could not invalidate the previous QC checkpoint", checkpointError);
       const pipeline = { ...((project?.pipeline ?? {}) as Record<string, unknown>) };
-      delete pipeline.qc;
+      delete pipeline["qc"];
       const { error: updateProjectError } = await context.supabase
         .from("projects")
         .update({
@@ -888,7 +1096,7 @@ export const updateMetadata = createServerFn({ method: "POST" })
     fail("Could not invalidate the previous QC checkpoint", checkpointError);
     if (!project) throw new Error("That project was not found in your account.");
     const pipeline = { ...((project.pipeline ?? {}) as Record<string, unknown>) };
-    delete pipeline.qc;
+    delete pipeline["qc"];
     const { error: updateProjectError } = await context.supabase
       .from("projects")
       .update({

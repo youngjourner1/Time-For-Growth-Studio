@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import {
   Film,
   Upload,
@@ -16,6 +17,9 @@ import {
   Sparkles,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.functions";
+import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
+import { getProjectBundle } from "@/lib/studio.functions";
 
 type Scene = {
   id: string;
@@ -64,20 +68,36 @@ export function RenderVideoTab({
   projectTitle,
   scenes,
   isShort,
+  initialVoiceover,
 }: {
   projectId: string;
   projectTitle: string;
   scenes: Scene[];
   isShort: boolean;
+  initialVoiceover?: {
+    audio_url?: string | null;
+    voice?: string | null;
+  } | null;
 }) {
+  const queueVoiceover = useServerFn(startBackgroundVoiceover);
+  const readBackgroundStatus = useServerFn(getBackgroundStatus);
+  const loadProjectBundle = useServerFn(getProjectBundle);
+
   // Voiceover state
   const [voiceoverFile, setVoiceoverFile] = useState<File | null>(null);
   const [voiceoverUrl, setVoiceoverUrl] = useState<string | null>(null);
   const [voiceoverDuration, setVoiceoverDuration] = useState<number | null>(null);
+  const [voiceChoice, setVoiceChoice] = useState<(typeof OPENROUTER_VOICES)[number]>("alloy");
+  const [isQueueingVoiceover, setIsQueueingVoiceover] = useState(false);
+  const [isGeneratingVoiceover, setIsGeneratingVoiceover] = useState(false);
+  const [voiceoverJobMessage, setVoiceoverJobMessage] = useState("");
 
   // Background music state
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [musicUrl, setMusicUrl] = useState<string | null>(null);
+  const [isGeneratingMusic, setIsGeneratingMusic] = useState(false);
+  const [musicMessage, setMusicMessage] = useState("");
+  const [musicError, setMusicError] = useState(false);
 
   // Custom scene images uploaded by user (keyed by scene_number)
   const [customImages, setCustomImages] = useState<
@@ -85,11 +105,12 @@ export function RenderVideoTab({
   >({});
 
   // Render settings
-  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">(
-    isShort ? "9:16" : "16:9"
-  );
+  const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">(isShort ? "9:16" : "16:9");
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [qualityPreset, setQualityPreset] = useState<"fast" | "medium">("fast");
+  const [audioPolish, setAudioPolish] = useState(true);
+  const [visualPolish, setVisualPolish] = useState(true);
+  const [aiMotionGraphics, setAiMotionGraphics] = useState(false);
 
   // Job and rendering execution state
   const [activeJob, setActiveJob] = useState<RenderJob | null>(null);
@@ -99,6 +120,8 @@ export function RenderVideoTab({
 
   // Polling ref for cleanup
   const pollTimerRef = useRef<number | null>(null);
+  const voiceoverPollInFlightRef = useRef(false);
+  const voiceoverSelectionChangedRef = useRef(false);
 
   // Load recent jobs on mount
   useEffect(() => {
@@ -107,6 +130,148 @@ export function RenderVideoTab({
       if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
     };
   }, [projectId]);
+
+  useEffect(() => {
+    if (
+      initialVoiceover?.voice &&
+      OPENROUTER_VOICES.includes(initialVoiceover.voice as (typeof OPENROUTER_VOICES)[number])
+    ) {
+      setVoiceChoice(initialVoiceover.voice as (typeof OPENROUTER_VOICES)[number]);
+    }
+    if (!initialVoiceover?.audio_url) return;
+
+    let cancelled = false;
+    void fetch(initialVoiceover.audio_url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load the saved voiceover.");
+        const blob = await response.blob();
+        if (blob.size > 50 * 1024 * 1024)
+          throw new Error("The saved voiceover is too large to load.");
+        return new File([blob], `${projectId}-voiceover.wav`, { type: blob.type || "audio/wav" });
+      })
+      .then((file) => {
+        if (cancelled || voiceoverSelectionChangedRef.current) return;
+        const url = URL.createObjectURL(file);
+        setVoiceoverFile(file);
+        setVoiceoverUrl(url);
+        const audio = new Audio();
+        audio.src = url;
+        audio.onloadedmetadata = () => setVoiceoverDuration(audio.duration);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSubmitError(
+            error instanceof Error ? error.message : "Could not load the saved voiceover.",
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialVoiceover?.audio_url, initialVoiceover?.voice, projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void readBackgroundStatus({ data: { projectId } })
+      .then((status) => {
+        if (cancelled) return;
+        const task = status.pipeline["background_task"];
+        const isVoiceoverTask =
+          task !== null &&
+          typeof task === "object" &&
+          !Array.isArray(task) &&
+          (task as Record<string, unknown>)["kind"] === "voiceover";
+        if (isVoiceoverTask && status.status === "running") {
+          setVoiceoverJobMessage(status.note || "Voiceover generation is queued.");
+          setIsGeneratingVoiceover(true);
+        } else if (isVoiceoverTask && status.status === "failed") {
+          setSubmitError(status.error || "Voiceover generation failed.");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSubmitError(
+            error instanceof Error ? error.message : "Could not check voiceover status.",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, readBackgroundStatus]);
+
+  useEffect(() => {
+    if (!isGeneratingVoiceover) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled || voiceoverPollInFlightRef.current) return;
+      voiceoverPollInFlightRef.current = true;
+      try {
+        const status = await readBackgroundStatus({ data: { projectId } });
+        if (cancelled) return;
+        setVoiceoverJobMessage(status.note || "Voiceover generation is running in the background.");
+        if (status.status === "failed") {
+          setSubmitError(status.error || "Voiceover generation failed.");
+          setIsGeneratingVoiceover(false);
+          return;
+        }
+        if (status.status === "done") {
+          const bundle = await loadProjectBundle({ data: { id: projectId } });
+          const audioUrl = bundle.voiceover?.audio_url;
+          if (typeof audioUrl !== "string" || !audioUrl) {
+            throw new Error("Voiceover generation completed, but the saved audio is unavailable.");
+          }
+          const response = await fetch(audioUrl);
+          if (!response.ok) throw new Error("The generated voiceover could not be downloaded.");
+          const blob = await response.blob();
+          if (blob.size > 50 * 1024 * 1024)
+            throw new Error("The generated voiceover is too large to load.");
+          const file = new File([blob], `${projectId}-voiceover.wav`, {
+            type: blob.type || "audio/wav",
+          });
+          if (cancelled) return;
+          const url = URL.createObjectURL(file);
+          if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
+          setVoiceoverFile(file);
+          setVoiceoverUrl(url);
+          const audio = new Audio();
+          audio.src = url;
+          audio.onloadedmetadata = () => setVoiceoverDuration(audio.duration);
+          setVoiceoverJobMessage("OpenRouter voiceover is ready.");
+          setIsGeneratingVoiceover(false);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setSubmitError(
+            error instanceof Error ? error.message : "Could not check voiceover status.",
+          );
+        }
+      } finally {
+        voiceoverPollInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 2500);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isGeneratingVoiceover, projectId, readBackgroundStatus, loadProjectBundle, voiceoverUrl]);
+
+  useEffect(
+    () => () => {
+      if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
+    },
+    [voiceoverUrl],
+  );
+
+  useEffect(
+    () => () => {
+      if (musicUrl) URL.revokeObjectURL(musicUrl);
+    },
+    [musicUrl],
+  );
 
   const fetchRecentJobs = async () => {
     try {
@@ -118,7 +283,7 @@ export function RenderVideoTab({
           // If a job is currently in progress, track it
           const inProgress = data.jobs.find(
             (j: RenderJob) =>
-              j.status !== "completed" && j.status !== "failed" && j.status !== "cancelled"
+              j.status !== "completed" && j.status !== "failed" && j.status !== "cancelled",
           );
           if (inProgress && !activeJob) {
             setActiveJob(inProgress);
@@ -159,11 +324,7 @@ export function RenderVideoTab({
     }, 1500);
   };
 
-  // Handle voiceover file change
-  const handleVoiceoverChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const applyVoiceoverFile = (file: File) => {
     if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
     const url = URL.createObjectURL(file);
     setVoiceoverFile(file);
@@ -177,7 +338,33 @@ export function RenderVideoTab({
     };
   };
 
+  // Handle voiceover file change
+  const handleVoiceoverChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      voiceoverSelectionChangedRef.current = true;
+      applyVoiceoverFile(file);
+    }
+  };
+
+  const handleGenerateVoiceover = async () => {
+    setSubmitError(null);
+    setVoiceoverJobMessage("");
+    setIsQueueingVoiceover(true);
+    voiceoverSelectionChangedRef.current = true;
+    try {
+      await queueVoiceover({ data: { projectId, voice: voiceChoice } });
+      setVoiceoverJobMessage("Queued for the next server-side pipeline tick.");
+      setIsGeneratingVoiceover(true);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "Could not generate the voiceover.");
+    } finally {
+      setIsQueueingVoiceover(false);
+    }
+  };
+
   const removeVoiceover = () => {
+    voiceoverSelectionChangedRef.current = true;
     if (voiceoverUrl) URL.revokeObjectURL(voiceoverUrl);
     setVoiceoverFile(null);
     setVoiceoverUrl(null);
@@ -185,20 +372,75 @@ export function RenderVideoTab({
   };
 
   // Handle background music file change
-  const handleMusicChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const applyMusicFile = (file: File) => {
     if (musicUrl) URL.revokeObjectURL(musicUrl);
     const url = URL.createObjectURL(file);
     setMusicFile(file);
     setMusicUrl(url);
+    setMusicError(false);
+    setMusicMessage("");
+  };
+
+  const handleMusicChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    applyMusicFile(file);
+  };
+
+  const handleGenerateMusic = async () => {
+    setIsGeneratingMusic(true);
+    setMusicError(false);
+    setMusicMessage("Generating a 30-second instrumental soundtrack with Gemini…");
+    try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !sessionData.session?.access_token) {
+        throw new Error("Your session expired. Please sign in again.");
+      }
+      const response = await fetch("/api/generate-music", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${sessionData.session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ projectId }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(
+          typeof result?.error === "string" ? result.error : "Could not generate background music.",
+        );
+      }
+
+      const blob = await response.blob();
+      if (!blob.size || blob.size > 20 * 1024 * 1024) {
+        throw new Error("The generated soundtrack is empty or too large to load.");
+      }
+      const audioType = blob.type || "audio/mpeg";
+      const extension = audioType === "audio/wav" ? "wav" : "mp3";
+      const file = new File([blob], `${projectId}-ai-soundtrack.${extension}`, {
+        type: audioType,
+      });
+      applyMusicFile(file);
+      setMusicMessage(
+        "AI soundtrack ready. It will loop under narration and fade out with the video.",
+      );
+    } catch (error) {
+      setMusicError(true);
+      setMusicMessage(
+        error instanceof Error ? error.message : "Could not generate background music.",
+      );
+    } finally {
+      setIsGeneratingMusic(false);
+    }
   };
 
   const removeMusic = () => {
     if (musicUrl) URL.revokeObjectURL(musicUrl);
     setMusicFile(null);
     setMusicUrl(null);
+    setMusicMessage("");
+    setMusicError(false);
   };
 
   // Handle custom image upload for a single scene
@@ -260,6 +502,9 @@ export function RenderVideoTab({
       formData.append("aspectRatio", aspectRatio);
       formData.append("burnCaptions", String(burnCaptions));
       formData.append("qualityPreset", qualityPreset);
+      formData.append("audioPolish", String(audioPolish));
+      formData.append("visualPolish", String(visualPolish));
+      formData.append("aiMotionGraphics", String(aiMotionGraphics));
 
       if (voiceoverFile) {
         formData.append("voiceover", voiceoverFile);
@@ -308,7 +553,7 @@ export function RenderVideoTab({
   };
 
   const imagesCount = scenes.filter(
-    (s) => customImages[s.scene_number] || (s.image_url && s.image_url.trim())
+    (s) => customImages[s.scene_number] || (s.image_url && s.image_url.trim()),
   ).length;
 
   return (
@@ -322,9 +567,9 @@ export function RenderVideoTab({
               Automated Video Rendering Studio
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Provide your scene images and voiceover audio. The system will align durations, apply
-              Ken Burns camera motion, burn captions, mix audio, and render a final MP4 video with
-              FFmpeg.
+              Provide your scene images and voiceover audio. The system can clean and balance
+              dialogue, duck and fade music, add contextual motion graphics, and render a final MP4
+              with FFmpeg.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -333,7 +578,9 @@ export function RenderVideoTab({
             </span>
             <span
               className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                voiceoverFile ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"
+                voiceoverFile
+                  ? "bg-emerald-500/15 text-emerald-500"
+                  : "bg-amber-500/15 text-amber-500"
               }`}
             >
               {voiceoverFile
@@ -364,8 +611,8 @@ export function RenderVideoTab({
                 activeJob.status === "completed"
                   ? "bg-emerald-500/20 text-emerald-400"
                   : activeJob.status === "failed"
-                  ? "bg-destructive/20 text-destructive"
-                  : "bg-primary/20 text-primary animate-pulse"
+                    ? "bg-destructive/20 text-destructive"
+                    : "bg-primary/20 text-primary animate-pulse"
               }`}
             >
               {activeJob.status.replace("_", " ")}
@@ -446,9 +693,58 @@ export function RenderVideoTab({
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Upload your spoken narration audio. Scene images will automatically be timed and aligned to
-            your voice!
+            Upload your spoken narration audio. Scene images will automatically be timed and aligned
+            to your voice!
           </p>
+
+          <div className="grid gap-2 rounded-lg border border-border bg-background p-3">
+            <label className="grid gap-1">
+              <span className="text-xs font-medium text-muted-foreground">Preset voice</span>
+              <select
+                value={voiceChoice}
+                onChange={(event) =>
+                  setVoiceChoice(event.target.value as (typeof OPENROUTER_VOICES)[number])
+                }
+                disabled={isGeneratingVoiceover || isQueueingVoiceover}
+                className="rounded-md border border-border bg-card p-2 text-xs"
+              >
+                {OPENROUTER_VOICES.map((voice) => (
+                  <option key={voice} value={voice}>
+                    {voice}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleGenerateVoiceover()}
+              disabled={
+                isGeneratingVoiceover ||
+                isQueueingVoiceover ||
+                !scenes.some((scene) => scene.narration?.trim())
+              }
+              className="inline-flex items-center justify-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-50"
+            >
+              {isGeneratingVoiceover || isQueueingVoiceover ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {isQueueingVoiceover
+                ? "Queueing voiceover…"
+                : isGeneratingVoiceover
+                  ? "Generating voiceover…"
+                  : "Generate with OpenRouter"}
+            </button>
+            {voiceoverJobMessage && (
+              <span className="text-[11px] text-muted-foreground">{voiceoverJobMessage}</span>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              Uses saved scene narration and your OpenRouter audio model. Generation may incur
+              charges; available preset voices vary by model. OpenRouter does not support voice
+              cloning.
+            </p>
+          </div>
 
           {!voiceoverFile ? (
             <label className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-border p-6 text-center hover:border-primary/50 cursor-pointer transition-colors bg-accent/20">
@@ -474,9 +770,7 @@ export function RenderVideoTab({
                   {(voiceoverFile.size / (1024 * 1024)).toFixed(2)} MB
                 </span>
               </div>
-              {voiceoverUrl && (
-                <audio controls src={voiceoverUrl} className="w-full h-8" />
-              )}
+              {voiceoverUrl && <audio controls src={voiceoverUrl} className="w-full h-8" />}
             </div>
           )}
         </div>
@@ -495,7 +789,8 @@ export function RenderVideoTab({
             <div>
               <div className="flex items-center justify-between text-xs mb-1">
                 <span className="font-semibold flex items-center gap-1">
-                  <Music className="h-3.5 w-3.5 text-muted-foreground" /> Background Music (Optional)
+                  <Music className="h-3.5 w-3.5 text-muted-foreground" /> Background Music
+                  (Optional)
                 </span>
                 {musicFile && (
                   <button
@@ -508,22 +803,60 @@ export function RenderVideoTab({
                 )}
               </div>
               {!musicFile ? (
-                <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors">
-                  <Upload className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Upload background track</span>
-                  <input
-                    type="file"
-                    accept="audio/*"
-                    onChange={handleMusicChange}
-                    className="hidden"
-                  />
-                </label>
+                <div className="grid gap-2">
+                  <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors">
+                    <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Upload background track</span>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      onChange={handleMusicChange}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateMusic()}
+                    disabled={isGeneratingMusic}
+                    className="inline-flex items-center justify-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/15 disabled:opacity-50"
+                  >
+                    {isGeneratingMusic ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    {isGeneratingMusic ? "Generating soundtrack…" : "Generate AI soundtrack"}
+                  </button>
+                </div>
               ) : (
-                <div className="rounded-md border border-border p-2 text-xs flex items-center justify-between">
-                  <span className="truncate max-w-[200px]">{musicFile.name}</span>
-                  <span className="text-muted-foreground">Volume auto-ducked</span>
+                <div className="space-y-2 rounded-md border border-border p-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate">{musicFile.name}</span>
+                    <span className="shrink-0 text-muted-foreground">Ducked under speech</span>
+                  </div>
+                  {musicUrl && <audio controls src={musicUrl} className="h-8 w-full" />}
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateMusic()}
+                    disabled={isGeneratingMusic}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary hover:underline disabled:opacity-50"
+                  >
+                    {isGeneratingMusic && <Loader2 className="h-3 w-3 animate-spin" />}
+                    Generate a different AI soundtrack
+                  </button>
                 </div>
               )}
+              {musicMessage && (
+                <p
+                  className={`mt-2 text-[11px] ${musicError ? "text-destructive" : "text-muted-foreground"}`}
+                >
+                  {musicMessage}
+                </p>
+              )}
+              <p className="mt-2 text-[11px] text-muted-foreground">
+                Gemini generates a 30-second instrumental clip. Generation may incur charges; add an
+                enabled Gemini key in Settings.
+              </p>
             </div>
 
             {/* Aspect Ratio Selector */}
@@ -571,12 +904,58 @@ export function RenderVideoTab({
 
               <select
                 value={qualityPreset}
-                onChange={(e) => setQualityPreset(e.target.value as any)}
+                onChange={(e) => setQualityPreset(e.target.value as "fast" | "medium")}
                 className="rounded-md border border-border bg-background px-2 py-1 text-xs"
               >
                 <option value="fast">Fast Render</option>
                 <option value="medium">High Quality</option>
               </select>
+            </div>
+
+            <div className="grid gap-2 rounded-lg border border-border bg-background p-3">
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={audioPolish}
+                  onChange={(event) => setAudioPolish(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                />
+                <span>
+                  <span className="font-semibold">Clean dialogue and balance audio</span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    Light noise reduction, loudness control, music ducking, and fades.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={visualPolish}
+                  onChange={(event) => setVisualPolish(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                />
+                <span>
+                  <span className="font-semibold">Apply subtle visual polish</span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    Gentle contrast, color, and sharpening adjustments.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={aiMotionGraphics}
+                  onChange={(event) => setAiMotionGraphics(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                />
+                <span>
+                  <span className="font-semibold">Generate contextual motion graphics</span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    AI selects key narration moments and adds concise, animated callouts. Uses a
+                    configured text model and may incur provider charges.
+                  </span>
+                </span>
+              </label>
             </div>
           </div>
         </div>
@@ -593,7 +972,8 @@ export function RenderVideoTab({
               Scene Images ({scenes.length} Scenes)
             </h3>
             <p className="text-xs text-muted-foreground mt-1">
-              Use generated storyboard images or upload your own custom scene images from your computer.
+              Use generated storyboard images or upload your own custom scene images from your
+              computer.
             </p>
           </div>
 
@@ -632,8 +1012,8 @@ export function RenderVideoTab({
                       custom
                         ? "bg-purple-500/15 text-purple-400"
                         : s.image_url
-                        ? "bg-emerald-500/15 text-emerald-400"
-                        : "bg-amber-500/15 text-amber-500"
+                          ? "bg-emerald-500/15 text-emerald-400"
+                          : "bg-amber-500/15 text-amber-500"
                     }`}
                   >
                     {custom ? "Custom" : s.image_url ? "Generated" : "Missing Image"}
@@ -685,7 +1065,9 @@ export function RenderVideoTab({
       <div className="flex flex-col items-center justify-center gap-3 pt-2">
         <button
           type="button"
-          disabled={isSubmitting || activeJob?.status === "rendering" || activeJob?.status === "preparing"}
+          disabled={
+            isSubmitting || activeJob?.status === "rendering" || activeJob?.status === "preparing"
+          }
           onClick={handleStartRender}
           className="inline-flex items-center gap-2 rounded-xl bg-primary px-8 py-3.5 text-sm font-bold text-primary-foreground shadow-lg hover:bg-primary/90 disabled:opacity-50 transition-all cursor-pointer"
         >
@@ -702,7 +1084,8 @@ export function RenderVideoTab({
           )}
         </button>
         <p className="text-xs text-muted-foreground">
-          Uses local FFmpeg to compile scenes, camera motion, captions, and audio sync.
+          Uses local FFmpeg for composition and audio processing. Each render is saved separately so
+          the previous export remains available.
         </p>
       </div>
 
@@ -740,8 +1123,8 @@ export function RenderVideoTab({
                       job.status === "completed"
                         ? "bg-emerald-500/20 text-emerald-400"
                         : job.status === "failed"
-                        ? "bg-destructive/20 text-destructive"
-                        : "bg-primary/20 text-primary"
+                          ? "bg-destructive/20 text-destructive"
+                          : "bg-primary/20 text-primary"
                     }`}
                   >
                     {job.status}

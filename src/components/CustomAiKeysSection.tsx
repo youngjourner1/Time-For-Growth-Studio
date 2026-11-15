@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Key,
   CheckCircle2,
@@ -11,7 +11,17 @@ import {
   Plus,
 } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
-import { testAiKey } from "@/lib/studio.functions";
+import { useQuery } from "@tanstack/react-query";
+import {
+  getGeminiModels,
+  getOpenRouterAudioModels,
+  getOpenRouterImageModels,
+  getOpenRouterModels,
+  testAiKey,
+  testSavedGeminiModel,
+  testSavedOpenRouterModel,
+} from "@/lib/studio.functions";
+import type { Json } from "@/integrations/supabase/types";
 
 export type CustomKeyItem = {
   id: string;
@@ -24,6 +34,34 @@ export type CustomKeyItem = {
   enabled?: boolean | undefined;
   createdAt: string;
 };
+
+type AiProvider = CustomKeyItem["provider"];
+type AiPreferences = Record<string, Json>;
+
+const AI_PROVIDERS: readonly AiProvider[] = [
+  "groq",
+  "gemini",
+  "openrouter",
+  "openai",
+  "deepseek",
+  "mistral",
+  "custom",
+];
+
+function isAiProvider(value: string): value is AiProvider {
+  return AI_PROVIDERS.some((provider) => provider === value);
+}
+
+function isCustomKeyItem(value: Json): value is CustomKeyItem {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return (
+    typeof value["id"] === "string" &&
+    typeof value["provider"] === "string" &&
+    isAiProvider(value["provider"]) &&
+    typeof value["model"] === "string" &&
+    typeof value["createdAt"] === "string"
+  );
+}
 
 const PROVIDER_PRESETS: Record<
   string,
@@ -98,19 +136,39 @@ export function CustomAiKeysSection({
   prefs,
   onSavePrefs,
 }: {
-  prefs: any;
-  onSavePrefs: (updatedPrefs: any) => Promise<void>;
+  prefs: AiPreferences;
+  onSavePrefs: (updatedPrefs: AiPreferences) => Promise<void>;
 }) {
   const runTest = useServerFn(testAiKey);
+  const loadGeminiModels = useServerFn(getGeminiModels);
+  const loadOpenRouterModels = useServerFn(getOpenRouterModels);
+  const loadOpenRouterImageModels = useServerFn(getOpenRouterImageModels);
+  const loadOpenRouterAudioModels = useServerFn(getOpenRouterAudioModels);
+  const runSavedGeminiTest = useServerFn(testSavedGeminiModel);
+  const runSavedOpenRouterTest = useServerFn(testSavedOpenRouterModel);
 
   const [provider, setProvider] = useState<
     "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom"
   >("groq");
-  const [model, setModel] = useState(PROVIDER_PRESETS.groq.defaultModel);
+  const [model, setModel] = useState(PROVIDER_PRESETS["groq"]!.defaultModel);
   const [apiKey, setApiKey] = useState<string>("");
   const [baseUrl, setBaseUrl] = useState<string>("http://localhost:11434/v1/chat/completions");
   const [label, setLabel] = useState<string>("");
   const [showKey, setShowKey] = useState(false);
+  const [modelDrafts, setModelDrafts] = useState<Record<string, string>>({});
+  const [savedModelTests, setSavedModelTests] = useState<
+    Record<string, { model: string; success: boolean; latencyMs?: number; error?: string }>
+  >({});
+  const [savingModelId, setSavingModelId] = useState<string | null>(null);
+  const [testingModelId, setTestingModelId] = useState<string | null>(null);
+  const [mediaSettings, setMediaSettings] = useState({
+    imageKeyId: "",
+    imageModel: "",
+    audioKeyId: "",
+    audioModel: "",
+  });
+  const [savingMediaSettings, setSavingMediaSettings] = useState(false);
+  const [mediaSettingsMessage, setMediaSettingsMessage] = useState("");
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -120,11 +178,64 @@ export function CustomAiKeysSection({
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const customKeys: CustomKeyItem[] = prefs?.custom_ai_keys ?? [];
+  const savedCustomKeys = prefs["custom_ai_keys"];
+  const customKeys = Array.isArray(savedCustomKeys) ? savedCustomKeys.filter(isCustomKeyItem) : [];
+  const savedGeminiKey = customKeys.find(
+    (key) =>
+      key.provider === "gemini" &&
+      key.enabled !== false &&
+      (key.keyConfigured ?? Boolean(key.apiKey?.trim())),
+  );
+  const usableOpenRouterKeys = customKeys.filter(
+    (key) =>
+      key.provider === "openrouter" &&
+      key.enabled !== false &&
+      (key.keyConfigured ?? Boolean(key.apiKey?.trim())),
+  );
+  const openRouterKeyConfigured = usableOpenRouterKeys.length > 0;
+  const geminiCatalogQuery = useQuery({
+    queryKey: ["gemini-model-catalog", savedGeminiKey?.id],
+    queryFn: () => loadGeminiModels({ data: { keyId: savedGeminiKey!.id } }),
+    enabled: Boolean(savedGeminiKey),
+    staleTime: 15 * 60 * 1000,
+  });
+  const openRouterCatalogQuery = useQuery({
+    queryKey: ["openrouter-model-catalog"],
+    queryFn: () => loadOpenRouterModels(),
+    enabled: provider === "openrouter" || customKeys.some((key) => key.provider === "openrouter"),
+    staleTime: 15 * 60 * 1000,
+  });
+  const openRouterImageCatalogQuery = useQuery({
+    queryKey: ["openrouter-image-model-catalog"],
+    queryFn: () => loadOpenRouterImageModels(),
+    enabled: openRouterKeyConfigured,
+    staleTime: 15 * 60 * 1000,
+  });
+  const openRouterAudioCatalogQuery = useQuery({
+    queryKey: ["openrouter-audio-model-catalog"],
+    queryFn: () => loadOpenRouterAudioModels(),
+    enabled: openRouterKeyConfigured,
+    staleTime: 15 * 60 * 1000,
+  });
 
-  const handleProviderChange = (
-    newP: "groq" | "gemini" | "openrouter" | "openai" | "deepseek" | "mistral" | "custom"
-  ) => {
+  useEffect(() => {
+    setMediaSettings({
+      imageKeyId:
+        typeof prefs["openrouter_image_key_id"] === "string"
+          ? prefs["openrouter_image_key_id"]
+          : "",
+      imageModel:
+        typeof prefs["openrouter_image_model"] === "string" ? prefs["openrouter_image_model"] : "",
+      audioKeyId:
+        typeof prefs["openrouter_audio_key_id"] === "string"
+          ? prefs["openrouter_audio_key_id"]
+          : "",
+      audioModel:
+        typeof prefs["openrouter_audio_model"] === "string" ? prefs["openrouter_audio_model"] : "",
+    });
+  }, [prefs]);
+
+  const handleProviderChange = (newP: AiProvider) => {
     setProvider(newP);
     setModel(PROVIDER_PRESETS[newP]!.defaultModel);
     setTestResult(null);
@@ -199,7 +310,7 @@ export function CustomAiKeysSection({
 
   const handleToggleKey = async (id: string) => {
     const updatedKeys = customKeys.map((k) =>
-      k.id === id ? { ...k, enabled: k.enabled === false ? true : false } : k
+      k.id === id ? { ...k, enabled: k.enabled === false ? true : false } : k,
     );
     await onSavePrefs({ ...prefs, custom_ai_keys: updatedKeys });
   };
@@ -210,8 +321,107 @@ export function CustomAiKeysSection({
     await onSavePrefs({ ...prefs, custom_ai_keys: updatedKeys });
   };
 
+  const handleSaveSavedModel = async (item: CustomKeyItem) => {
+    const nextModel = (modelDrafts[item.id] ?? item.model).trim();
+    if (!nextModel || nextModel === item.model) return;
+
+    setSavingModelId(item.id);
+    try {
+      await onSavePrefs({
+        ...prefs,
+        custom_ai_keys: customKeys.map((key) =>
+          key.id === item.id ? { ...key, model: nextModel } : key,
+        ),
+      });
+      setModelDrafts((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+      setSavedModelTests((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not update the saved model.");
+    } finally {
+      setSavingModelId(null);
+    }
+  };
+
+  const handleTestSavedModel = async (item: CustomKeyItem) => {
+    const selectedModel = (modelDrafts[item.id] ?? item.model).trim();
+    if (!selectedModel) return;
+
+    setTestingModelId(item.id);
+    try {
+      const result =
+        item.provider === "gemini"
+          ? await runSavedGeminiTest({ data: { keyId: item.id, model: selectedModel } })
+          : await runSavedOpenRouterTest({ data: { keyId: item.id, model: selectedModel } });
+      setSavedModelTests((current) => ({
+        ...current,
+        [item.id]: { model: selectedModel, ...result },
+      }));
+    } catch (error) {
+      setSavedModelTests((current) => ({
+        ...current,
+        [item.id]: {
+          model: selectedModel,
+          success: false,
+          error: error instanceof Error ? error.message : "Model test failed.",
+        },
+      }));
+    } finally {
+      setTestingModelId(null);
+    }
+  };
+
+  const handleSaveMediaSettings = async () => {
+    setSavingMediaSettings(true);
+    setMediaSettingsMessage("");
+    try {
+      await onSavePrefs({
+        ...prefs,
+        openrouter_image_key_id: mediaSettings.imageKeyId,
+        openrouter_image_model: mediaSettings.imageModel.trim(),
+        openrouter_audio_key_id: mediaSettings.audioKeyId,
+        openrouter_audio_model: mediaSettings.audioModel.trim(),
+      });
+      setMediaSettingsMessage("OpenRouter media settings saved.");
+    } catch (error) {
+      setMediaSettingsMessage(
+        error instanceof Error ? error.message : "Could not save media settings.",
+      );
+    } finally {
+      setSavingMediaSettings(false);
+    }
+  };
+
   return (
     <section className="rounded-xl border border-border bg-card p-5 space-y-5">
+      <datalist id="openrouter-model-catalog">
+        {(openRouterCatalogQuery.data ?? []).map((modelOption) => (
+          <option key={modelOption.id} value={modelOption.id} label={modelOption.name} />
+        ))}
+      </datalist>
+      <datalist id="gemini-model-catalog">
+        {(geminiCatalogQuery.data ?? []).map((modelOption) => (
+          <option key={modelOption.id} value={modelOption.id} label={modelOption.name} />
+        ))}
+      </datalist>
+      <datalist id="openrouter-image-model-catalog">
+        {(openRouterImageCatalogQuery.data ?? []).map((modelOption) => (
+          <option key={modelOption.id} value={modelOption.id} label={modelOption.name} />
+        ))}
+      </datalist>
+      <datalist id="openrouter-audio-model-catalog">
+        {(openRouterAudioCatalogQuery.data ?? []).map((modelOption) => (
+          <option key={modelOption.id} value={modelOption.id} label={modelOption.name} />
+        ))}
+      </datalist>
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -240,7 +450,10 @@ export function CustomAiKeysSection({
           <span className="text-xs font-medium text-muted-foreground">AI Provider</span>
           <select
             value={provider}
-            onChange={(e) => handleProviderChange(e.target.value as any)}
+            onChange={(e) => {
+              const nextProvider = e.target.value;
+              if (isAiProvider(nextProvider)) handleProviderChange(nextProvider);
+            }}
             className="rounded-md border border-border bg-card p-2 text-xs font-semibold text-foreground"
           >
             <option value="groq">⚡ Groq (Ultra-Fast)</option>
@@ -260,13 +473,21 @@ export function CustomAiKeysSection({
             type="text"
             value={model}
             onChange={(e) => setModel(e.target.value)}
+            list={provider === "openrouter" ? "openrouter-model-catalog" : undefined}
             placeholder={preset.defaultModel}
             className="rounded-md border border-border bg-card p-2 text-xs font-mono"
           />
           {provider === "openrouter" && (
-            <span className="text-[11px] text-muted-foreground">
-              Choose a model marked free in OpenRouter’s catalog to avoid model charges; availability and rate limits vary.
-            </span>
+            <div className="grid gap-1 text-[11px] text-muted-foreground">
+              <span>
+                Choose from the live catalog or enter a model ID. Check OpenRouter pricing; model
+                latency varies with provider load.
+              </span>
+              {openRouterCatalogQuery.isLoading && <span>Loading available models…</span>}
+              {openRouterCatalogQuery.isError && (
+                <span>Could not load the catalog: {openRouterCatalogQuery.error.message}</span>
+              )}
+            </div>
           )}
         </label>
 
@@ -393,6 +614,11 @@ export function CustomAiKeysSection({
               const meta = (PROVIDER_PRESETS[item.provider] ?? PROVIDER_PRESETS["custom"])!;
               const hasKey = item.keyConfigured ?? Boolean(item.apiKey?.trim());
               const keyStatus = hasKey ? "API key configured" : "No key (local)";
+              const modelDraft = modelDrafts[item.id] ?? item.model;
+              const modelTest =
+                savedModelTests[item.id]?.model === modelDraft.trim()
+                  ? savedModelTests[item.id]
+                  : undefined;
 
               return (
                 <div
@@ -403,7 +629,7 @@ export function CustomAiKeysSection({
                       : "border-border/50 bg-muted/20 opacity-60"
                   }`}
                 >
-                  <div className="space-y-1">
+                  <div className="min-w-[240px] flex-1 space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="text-base">{meta.icon}</span>
                       <span className="font-semibold text-xs text-foreground">
@@ -420,6 +646,69 @@ export function CustomAiKeysSection({
                       <span>·</span>
                       <span>Added {new Date(item.createdAt).toLocaleDateString()}</span>
                     </div>
+                    {(item.provider === "openrouter" || item.provider === "gemini") && (
+                      <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(12rem,1fr)_auto_auto]">
+                        <label className="grid gap-1">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {item.provider === "gemini" ? "Gemini model" : "OpenRouter model"}
+                          </span>
+                          <input
+                            type="text"
+                            value={modelDraft}
+                            onChange={(event) =>
+                              setModelDrafts((current) => ({
+                                ...current,
+                                [item.id]: event.target.value,
+                              }))
+                            }
+                            list={
+                              item.provider === "gemini"
+                                ? "gemini-model-catalog"
+                                : "openrouter-model-catalog"
+                            }
+                            className="rounded-md border border-border bg-background p-2 text-xs font-mono"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={!hasKey || !modelDraft.trim() || testingModelId === item.id}
+                          onClick={() => void handleTestSavedModel(item)}
+                          className="self-end rounded-md border border-border px-2.5 py-2 text-[11px] font-semibold hover:bg-accent disabled:opacity-50"
+                        >
+                          {testingModelId === item.id ? "Testing…" : "Test model"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            !modelDraft.trim() ||
+                            modelDraft.trim() === item.model ||
+                            savingModelId === item.id
+                          }
+                          onClick={() => void handleSaveSavedModel(item)}
+                          className="self-end rounded-md border border-border px-2.5 py-2 text-[11px] font-semibold hover:bg-accent disabled:opacity-50"
+                        >
+                          {savingModelId === item.id ? "Saving…" : "Save model"}
+                        </button>
+                        <span className="text-[11px] text-muted-foreground sm:col-span-3">
+                          {item.provider === "gemini" && geminiCatalogQuery.isError
+                            ? `Could not load Gemini models: ${geminiCatalogQuery.error.message} You can still enter a model ID manually. `
+                            : ""}
+                          Test sends a short request and may use provider credits. Save the model
+                          you want this key to use for future generations.
+                        </span>
+                        {modelTest && (
+                          <span
+                            className={`text-[11px] sm:col-span-3 ${
+                              modelTest.success ? "text-emerald-500" : "text-destructive"
+                            }`}
+                          >
+                            {modelTest.success
+                              ? `Response in ${modelTest.latencyMs}ms.`
+                              : `Test failed: ${modelTest.error ?? "Unknown error."}`}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -448,6 +737,138 @@ export function CustomAiKeysSection({
               );
             })}
           </div>
+        )}
+      </div>
+
+      <div className="space-y-4 rounded-lg border border-border bg-background p-4">
+        <div>
+          <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+            OpenRouter image and voice models
+          </h3>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            These selections use only the saved OpenRouter key and model. Image generation has no
+            Lovable fallback. Model requests may incur OpenRouter charges.
+          </p>
+        </div>
+        {!openRouterKeyConfigured ? (
+          <p className="text-xs text-muted-foreground">
+            Add and enable an OpenRouter key above to configure image and voice models.
+          </p>
+        ) : (
+          <>
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="grid gap-2 rounded-md border border-border p-3">
+                <h4 className="text-xs font-semibold">Image generation</h4>
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-muted-foreground">OpenRouter key</span>
+                  <select
+                    value={mediaSettings.imageKeyId}
+                    onChange={(event) =>
+                      setMediaSettings((current) => ({
+                        ...current,
+                        imageKeyId: event.target.value,
+                      }))
+                    }
+                    className="rounded-md border border-border bg-card p-2 text-xs"
+                  >
+                    <option value="">Choose a key</option>
+                    {usableOpenRouterKeys.map((key) => (
+                      <option key={key.id} value={key.id}>
+                        {key.label || key.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-muted-foreground">Image model ID</span>
+                  <input
+                    value={mediaSettings.imageModel}
+                    onChange={(event) =>
+                      setMediaSettings((current) => ({
+                        ...current,
+                        imageModel: event.target.value,
+                      }))
+                    }
+                    list="openrouter-image-model-catalog"
+                    placeholder="Select an image-output model"
+                    className="rounded-md border border-border bg-card p-2 text-xs font-mono"
+                  />
+                </label>
+                {openRouterImageCatalogQuery.isLoading && (
+                  <span className="text-[11px] text-muted-foreground">Loading image models…</span>
+                )}
+                {openRouterImageCatalogQuery.isError && (
+                  <span className="text-[11px] text-destructive">
+                    Could not load image models: {openRouterImageCatalogQuery.error.message}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid gap-2 rounded-md border border-border p-3">
+                <h4 className="text-xs font-semibold">Voice generation</h4>
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-muted-foreground">OpenRouter key</span>
+                  <select
+                    value={mediaSettings.audioKeyId}
+                    onChange={(event) =>
+                      setMediaSettings((current) => ({
+                        ...current,
+                        audioKeyId: event.target.value,
+                      }))
+                    }
+                    className="rounded-md border border-border bg-card p-2 text-xs"
+                  >
+                    <option value="">Choose a key</option>
+                    {usableOpenRouterKeys.map((key) => (
+                      <option key={key.id} value={key.id}>
+                        {key.label || key.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-[11px] text-muted-foreground">Audio-output model ID</span>
+                  <input
+                    value={mediaSettings.audioModel}
+                    onChange={(event) =>
+                      setMediaSettings((current) => ({
+                        ...current,
+                        audioModel: event.target.value,
+                      }))
+                    }
+                    list="openrouter-audio-model-catalog"
+                    placeholder="Select an audio-output model"
+                    className="rounded-md border border-border bg-card p-2 text-xs font-mono"
+                  />
+                </label>
+                {openRouterAudioCatalogQuery.isLoading && (
+                  <span className="text-[11px] text-muted-foreground">Loading audio models…</span>
+                )}
+                {openRouterAudioCatalogQuery.isError && (
+                  <span className="text-[11px] text-destructive">
+                    Could not load audio models: {openRouterAudioCatalogQuery.error.message}
+                  </span>
+                )}
+                <span className="text-[11px] text-muted-foreground">
+                  Choose the preset voice during generation. Available voices depend on the selected
+                  model.
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={savingMediaSettings}
+                onClick={() => void handleSaveMediaSettings()}
+                className="rounded-md border border-border px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+              >
+                {savingMediaSettings ? "Saving…" : "Save media models"}
+              </button>
+              {mediaSettingsMessage && (
+                <span className="text-xs text-muted-foreground">{mediaSettingsMessage}</span>
+              )}
+            </div>
+          </>
         )}
       </div>
     </section>

@@ -82,8 +82,65 @@ export function alignScenesToVoiceover(
   });
 }
 
+export function buildAudioFilterComplex({
+  hasVoiceover,
+  hasMusic,
+  musicVolume,
+  targetDuration,
+  audioPolish,
+}: {
+  hasVoiceover: boolean;
+  hasMusic: boolean;
+  musicVolume: number;
+  targetDuration: number;
+  audioPolish: boolean;
+}): string {
+  if (!hasVoiceover && !hasMusic) throw new Error("At least one audio track is required.");
+
+  const filters: string[] = [];
+  let inputIndex = 0;
+  let voiceLabel: string | null = null;
+  let musicLabel: string | null = null;
+
+  if (hasVoiceover) {
+    const voiceProcessing = audioPolish
+      ? "highpass=f=70,afftdn=nf=-25:tn=1,acompressor=threshold=-20dB:ratio=2.5:attack=20:release=250,loudnorm=I=-16:TP=-1.5:LRA=11"
+      : "anull";
+    filters.push(`[${inputIndex}:a]${voiceProcessing}[voice]`);
+    voiceLabel = "voice";
+    inputIndex++;
+  }
+
+  if (hasMusic) {
+    const volume = Math.min(0.5, Math.max(0, musicVolume));
+    const fadeOut = Math.min(3, targetDuration / 2);
+    const fadeOutStart = Math.max(0, targetDuration - fadeOut);
+    const fadeFilters =
+      targetDuration > 0
+        ? `,afade=t=in:st=0:d=1,afade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeOut.toFixed(2)}`
+        : "";
+    filters.push(`[${inputIndex}:a]volume=${volume.toFixed(3)}${fadeFilters}[music]`);
+    musicLabel = "music";
+  }
+
+  if (voiceLabel && musicLabel) {
+    filters.push(
+      `[${musicLabel}][${voiceLabel}]sidechaincompress=threshold=0.035:ratio=8:attack=25:release=650:makeup=1[ducked]`,
+    );
+    filters.push(
+      `[${voiceLabel}][ducked]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[out]`,
+    );
+  } else if (voiceLabel) {
+    filters.push(`[${voiceLabel}]alimiter=limit=0.95[out]`);
+  } else if (musicLabel) {
+    filters.push(`[${musicLabel}]alimiter=limit=0.95[out]`);
+  }
+
+  return filters.join(";");
+}
+
 /**
- * Mix voiceover and optional background music into a single normalized AAC audio file.
+ * Clean dialogue, duck and fade optional music, then encode a normalized AAC mix.
  */
 export async function mixAudioTracks({
   voiceoverPath,
@@ -91,41 +148,40 @@ export async function mixAudioTracks({
   musicVolume = 0.12,
   outputPath,
   targetDuration,
+  audioPolish = false,
 }: {
-  voiceoverPath: string;
+  voiceoverPath?: string | undefined;
   musicPath?: string | undefined;
   musicVolume?: number | undefined;
   outputPath: string;
   targetDuration?: number | undefined;
+  audioPolish?: boolean | undefined;
 }): Promise<string> {
+  if (!voiceoverPath && !musicPath) throw new Error("No audio files were provided for mixing.");
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
 
-  if (!musicPath) {
-    // If only voiceover, normalize and encode to AAC
-    const args = [
-      "-y",
-      "-i", voiceoverPath,
-      ...(targetDuration ? ["-t", String(targetDuration)] : []),
-      "-c:a", "aac",
-      "-b:a", "192k",
-      "-ar", "44100",
-      outputPath,
-    ];
-    await execFileAsync("ffmpeg", args);
-    return outputPath;
-  }
-
-  // Mix voiceover with background music (ducking music, looping music if shorter)
+  const inputs = [
+    ...(voiceoverPath ? ["-i", voiceoverPath] : []),
+    ...(musicPath ? ["-stream_loop", "-1", "-i", musicPath] : []),
+  ];
+  const filterComplex = buildAudioFilterComplex({
+    hasVoiceover: Boolean(voiceoverPath),
+    hasMusic: Boolean(musicPath),
+    musicVolume: musicVolume ?? 0.12,
+    targetDuration: targetDuration ?? 0,
+    audioPolish,
+  });
   const args = [
     "-y",
-    "-i", voiceoverPath,
-    "-stream_loop", "-1",
-    "-i", musicPath,
+    ...inputs,
     "-filter_complex",
-    `[1:a]volume=${musicVolume}[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2`,
+    filterComplex,
+    "-map",
+    "[out]",
     "-c:a", "aac",
     "-b:a", "192k",
     "-ar", "44100",
+    "-ac", "2",
     ...(targetDuration ? ["-t", String(targetDuration)] : []),
     outputPath,
   ];

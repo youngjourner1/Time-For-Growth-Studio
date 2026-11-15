@@ -6,9 +6,8 @@ Time For Growth Hub is a React/TanStack application with a Supabase-backed AI vi
 
 - Node.js 22 or newer and npm
 - A Supabase project with Auth and PostgreSQL enabled
-- At least one server-side writing AI key (Gemini, OpenAI, OpenRouter, or Lovable AI)
-- A Lovable AI key for image generation
-- A configured scheduler that calls the secured background-tick endpoint
+- At least one server-side writing AI key (Gemini, OpenRouter, OpenAI, or a local Ollama endpoint)
+- Supabase Auth and database configured for the local app
 
 ## Local development
 
@@ -29,11 +28,11 @@ npm run build
 
 ## Environment variables
 
-See [`.env.example`](./.env.example) for the variable names. `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and their `VITE_` counterparts point to the same Supabase project. `SUPABASE_SERVICE_ROLE_KEY` is privileged and must exist only in server-side deployment secrets. `LOVABLE_CRON_SECRET` must be a long random value. Provider keys are optional individually, but at least one writing provider must be configured. `LOVABLE_API_KEY` is required for image generation. Never expose provider keys or the service-role key through `VITE_` variables.
+See [`.env.example`](./.env.example) for the variable names. `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and their `VITE_` counterparts point to the same Supabase project. `SUPABASE_SERVICE_ROLE_KEY` is privileged and must exist only in server-side environment variables. Provider keys are optional individually, but at least one writing provider must be configured. This app does not send AI requests to Lovable. Never expose provider keys or the service-role key through `VITE_` variables.
 
 ## Database setup
 
-Apply the numbered SQL migrations in `drizzle/migrations` to the same Supabase project, in numeric order, including `0002_pipeline_security_reliability.sql` and `0004_youtube_connection.sql`. Back up production data before applying schema changes. Migration `0002` adds fenced background-job locks, persistent rate limiting, AI-output checkpoints, a unique caption constraint, and the `generated-assets` Storage bucket. Migration `0004` creates a server-only table for encrypted YouTube refresh tokens. It assumes migrations `0000` and `0001` have already run.
+Apply the numbered SQL migrations in `drizzle/migrations` to the same Supabase project, in numeric order, including `0002_pipeline_security_reliability.sql`, `0004_youtube_connection.sql`, and `0005_generated_voiceover_audio.sql`. Back up production data before applying schema changes. Migration `0002` adds fenced background-job locks, persistent rate limiting, AI-output checkpoints, a unique caption constraint, and the private `generated-assets` Storage bucket. Migration `0004` creates a server-only table for encrypted YouTube refresh tokens. Migration `0005` allows private WAV voiceover assets in the existing bucket. These migrations assume migrations `0000` and `0001` have already run.
 
 The application uses Supabase SQL migrations as its deployment source of truth. `drizzle/schema.ts` is not a complete representation of the production schema, so do not run `drizzle-kit generate` against it to modify production tables. `LOVABLE_DB_MIGRATION_URL` is only for migration tooling where applicable.
 
@@ -52,21 +51,27 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 ## Background processing
 
-Configure your deployment scheduler to `POST` to `/api/public/hooks/pipeline-tick` with the header:
+For local development, `npm run dev` starts an in-process scheduler that checks for queued projects immediately and then once per minute. Keep the local server running; projects continue processing when you close the browser. The browser only polls progress. This local scheduler uses the Supabase service-role key already configured in `.env`; it does not call Lovable or require `LOVABLE_CRON_SECRET`.
+
+For a remote deployment, configure its scheduler to `POST` to `/api/public/hooks/pipeline-tick` with the header:
 
 ```text
 Authorization: Bearer <the exact LOVABLE_CRON_SECRET value>
 ```
 
-Call it on a regular interval (for example, once per minute). Requests without the current secret or the optional previous rotation secret are rejected. Keep the secret in scheduler/deployment configuration, not client code. The endpoint is not self-scheduling; the deployed platform must invoke it.
+Call it on a regular interval (for example, once per minute), and set `LOVABLE_CRON_SECRET` in the server and scheduler environments. Requests without the current secret or the optional previous rotation secret are rejected. Keep the secret in scheduler/deployment configuration, not client code. Remote deployments must invoke the endpoint themselves.
 
 The runner checkpoints AI outputs and progress in the database, uses fencing tokens for lock ownership, and retries failed stages. Persistent execution still depends on the scheduler being configured and on the hosting platform's request-duration limits. Verify the endpoint and the logs in the target deployment before relying on unattended production.
 
 ## Media generation and export limitations
 
-Image generation is authenticated, rate-limited, and stores base64 image responses in Supabase Storage. It uses the Lovable AI Gateway Images API with `openai/gpt-image-2`; image requests are made only when you explicitly trigger scene or thumbnail generation. Its first run requires the `0002` migration, Storage access, and `LOVABLE_API_KEY`. The `generated-assets` bucket is private. Scene records store an internal object reference; the workspace issues short-lived signed URLs after checking project ownership. The server never fetches arbitrary provider-returned URLs, avoiding an SSRF proxy. The gateway model currently returns standard landscape/portrait canvases rather than a guaranteed exact 16:9 or 9:16 pixel ratio.
+Image generation is authenticated, rate-limited, and stores base64 image responses in Supabase Storage. It uses only the OpenRouter Images API and the saved OpenRouter image key/model selected in Settings; there is no Lovable image fallback. The `generated-assets` bucket is private. Scene records store an internal object reference; the workspace issues short-lived signed URLs after checking project ownership. The server never fetches arbitrary provider-returned URLs.
 
-The CapCut download is a ZIP bundle of scripts, storyboard data, prompts, metadata, QC output, captions, and available stored images. It is **not a native CapCut project file**. Scene timing is estimated from narration length; accurate audio-synchronised captions require an actual voiceover/transcription step. Automated fact-checking is currently source-triage and does not browse the web or independently verify sources. Review flagged claims before publishing.
+Voiceover generation is available from the Render tab when an OpenRouter audio-output key/model is selected in Settings. It queues a server-side background task, reads the saved scene narration, streams a WAV using a selected preset voice, and stores it privately with the project. Apply migration `0005_generated_voiceover_audio.sql` before generating audio. OpenRouter does not provide voice cloning; a local reference-voice clone requires a separate local TTS runtime that is reachable from the backend host.
+
+The Render tab can also generate a 30-second instrumental soundtrack with Gemini Lyria, then loop and fade it to fit the video. This requires an enabled Gemini key in Settings and may incur provider charges. Audio polish uses local FFmpeg to reduce noise, balance voice loudness, duck music under narration, and fade the music. Optional visual polish adds subtle color/sharpness adjustments; AI motion graphics uses a configured text model to create short, scene-timed callouts. AI generation options are explicit and may incur provider charges. Each render is saved as a separate file.
+
+The CapCut download is a ZIP bundle of scripts, storyboard data, prompts, metadata, QC output, captions, and available stored images. It is **not a native CapCut project file**. Voiceover audio is not packaged in the ZIP. Scene timing is estimated from narration length; accurate audio-synchronised captions require transcription. Automated fact-checking is currently source-triage and does not browse the web or independently verify sources. Review flagged claims before publishing.
 
 ## Security notes
 

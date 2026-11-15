@@ -173,7 +173,7 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
     await saveJobState(job);
 
     // Run quality validation
-    const expectAudio = timeline.audio_tracks.some((t) => t.type === "voiceover");
+    const expectAudio = timeline.audio_tracks.length > 0;
     const qc = await inspectAndValidateVideo({
       videoPath: renderResult.outputVideoPath,
       outputDir: job.outputDir,
