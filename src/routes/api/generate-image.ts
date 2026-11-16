@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
 import { readImagePayload } from "@/lib/image-generation";
+import { fetchWithProviderRetry, openRouterHeaders } from "@/lib/provider-http";
 
 const RequestBody = z.object({
   projectId: z.string().uuid(),
@@ -289,33 +290,39 @@ export const Route = createFileRoute("/api/generate-image")({
         try {
           upstream =
             mediaConfig.provider === "gemini"
-              ? await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "Api-Revision": "2026-05-20",
-                    "x-goog-api-key": mediaConfig.apiKey,
+              ? await fetchWithProviderRetry(
+                  "https://generativelanguage.googleapis.com/v1beta/interactions",
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      "Api-Revision": "2026-05-20",
+                      "x-goog-api-key": mediaConfig.apiKey,
+                    },
+                    body: JSON.stringify({
+                      model: mediaConfig.model,
+                      input: imagePrompt,
+                    }),
                   },
-                  body: JSON.stringify({
-                    model: mediaConfig.model,
-                    input: imagePrompt,
-                  }),
-                  signal: AbortSignal.timeout(120_000),
-                })
-              : await fetch("https://openrouter.ai/api/v1/images", {
-                  method: "POST",
-                  headers: {
-                    Authorization: `Bearer ${mediaConfig.apiKey}`,
-                    "Content-Type": "application/json",
+                  { timeoutMs: 120_000 },
+                )
+              : await fetchWithProviderRetry(
+                  "https://openrouter.ai/api/v1/images",
+                  {
+                    method: "POST",
+                    headers: openRouterHeaders(mediaConfig.apiKey, {
+                      "Content-Type": "application/json",
+                    }),
+                    body: JSON.stringify({
+                      model: mediaConfig.model,
+                      prompt: imagePrompt,
+                      aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
+                      output_format: "png",
+                      provider: { allow_fallbacks: true },
+                    }),
                   },
-                  body: JSON.stringify({
-                    model: mediaConfig.model,
-                    prompt: imagePrompt,
-                    aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
-                    output_format: "png",
-                  }),
-                  signal: AbortSignal.timeout(120_000),
-                });
+                  { timeoutMs: 120_000 },
+                );
         } catch {
           return jsonError("The image provider could not be reached. Try again shortly.", 502);
         }

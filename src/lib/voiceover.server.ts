@@ -5,6 +5,7 @@ import { extractGeminiAudio } from "@/lib/music-generation";
 import type { OpenRouterVoice } from "@/lib/openrouter-voices";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
+import { fetchWithProviderRetry, openRouterHeaders } from "@/lib/provider-http";
 
 const BUCKET = "generated-assets";
 const AUDIO_LIMIT = 50 * 1024 * 1024;
@@ -121,37 +122,40 @@ export async function generateVoiceover(
   if (config.provider === "gemini") {
     let upstream: Response;
     try {
-      upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Api-Revision": "2026-05-20",
-          "x-goog-api-key": config.apiKey,
+      upstream = await fetchWithProviderRetry(
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Api-Revision": "2026-05-20",
+            "x-goog-api-key": config.apiKey,
+          },
+          body: JSON.stringify({
+            model: config.model,
+            input: [
+              {
+                type: "user_input",
+                content: [
+                  {
+                    type: "text",
+                    text: script,
+                    annotations: [
+                      {
+                        type: "speech_metadata",
+                        style: "Warm, clear, engaging narration with natural pacing.",
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            response_format: { type: "audio" },
+            generation_config: { speech_config: [{ voice }] },
+          }),
         },
-        body: JSON.stringify({
-          model: config.model,
-          input: [
-            {
-              type: "user_input",
-              content: [
-                {
-                  type: "text",
-                  text: script,
-                  annotations: [
-                    {
-                      type: "speech_metadata",
-                      style: "Warm, clear, engaging narration with natural pacing.",
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-          response_format: { type: "audio" },
-          generation_config: { speech_config: [{ voice }] },
-        }),
-        signal: AbortSignal.timeout(240_000),
-      });
+        { timeoutMs: 240_000 },
+      );
     } catch {
       throw new Error("Gemini could not be reached. Try again shortly.");
     }
@@ -171,29 +175,30 @@ export async function generateVoiceover(
   } else {
     let upstream: Response;
     try {
-      upstream = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          "Content-Type": "application/json",
+      upstream = await fetchWithProviderRetry(
+        "https://openrouter.ai/api/v1/chat/completions",
+        {
+          method: "POST",
+          headers: openRouterHeaders(config.apiKey, { "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            model: config.model,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  "Generate a natural spoken voiceover reading the narration below exactly. Do not summarize, omit, or add words. Use clear pacing and a warm, engaging delivery.",
+                  script,
+                ].join("\n\n"),
+              },
+            ],
+            modalities: ["text", "audio"],
+            audio: { voice, format: "wav" },
+            provider: { allow_fallbacks: true },
+            stream: true,
+          }),
         },
-        body: JSON.stringify({
-          model: config.model,
-          messages: [
-            {
-              role: "user",
-              content: [
-                "Generate a natural spoken voiceover reading the narration below exactly. Do not summarize, omit, or add words. Use clear pacing and a warm, engaging delivery.",
-                script,
-              ].join("\n\n"),
-            },
-          ],
-          modalities: ["text", "audio"],
-          audio: { voice, format: "wav" },
-          stream: true,
-        }),
-        signal: AbortSignal.timeout(240_000),
-      });
+        { timeoutMs: 240_000 },
+      );
     } catch {
       throw new Error("OpenRouter could not be reached. Try again shortly.");
     }

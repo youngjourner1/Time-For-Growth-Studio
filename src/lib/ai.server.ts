@@ -1,9 +1,11 @@
 import { normalizeGeminiModel } from "./gemini-model.ts";
 import { normalizeGroqModel } from "./groq-model.ts";
+import { DEFAULT_OPENROUTER_MODEL, normalizeOpenRouterModel } from "./openrouter-model.ts";
+import { openRouterHeaders, withProviderRetry } from "./provider-http.ts";
 
 /**
  * Writing AI with provider rotation and optional local fallback.
- * Order: configured Gemini → configured OpenRouter models → configured local Ollama.
+ * Order: configured Groq → Gemini → OpenRouter → other configured providers → local Ollama.
  * Paid OpenAI fallback is opt-in via AI_ALLOW_PAID_FALLBACK=true.
  * Multiple keys per provider are supported via numbered suffixes or comma-separated values.
  * Transient errors retry with backoff, then move to the next configured provider.
@@ -22,6 +24,7 @@ export type Provider = {
   name: string;
   url: string;
   model: string;
+  kind?: CustomAiKeyConfig["provider"] | "ollama";
   key?: string | undefined;
   jsonMode: boolean;
   extraBody?: Record<string, unknown> | undefined;
@@ -39,6 +42,7 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
         name: `Groq (${groqModel})`,
         url: "https://api.groq.com/openai/v1/chat/completions",
         model: groqModel,
+        kind: "groq",
         key,
         jsonMode: true,
       };
@@ -49,23 +53,28 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
         name: `Google Gemini (${geminiModel})`,
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         model: geminiModel,
+        kind: "gemini",
         key,
         jsonMode: true,
       };
     }
-    case "openrouter":
+    case "openrouter": {
+      const openRouterModel = normalizeOpenRouterModel(model);
       return {
-        name: `OpenRouter (${model || "google/gemma-3-27b-it"})`,
+        name: `OpenRouter (${openRouterModel})`,
         url: "https://openrouter.ai/api/v1/chat/completions",
-        model: model || "google/gemma-3-27b-it",
+        model: openRouterModel,
+        kind: "openrouter",
         key,
         jsonMode: true,
       };
+    }
     case "openai":
       return {
         name: `OpenAI (${model || "gpt-4o-mini"})`,
         url: "https://api.openai.com/v1/chat/completions",
         model: model || "gpt-4o-mini",
+        kind: "openai",
         key,
         jsonMode: true,
       };
@@ -74,6 +83,7 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
         name: `DeepSeek (${model || "deepseek-chat"})`,
         url: "https://api.deepseek.com/v1/chat/completions",
         model: model || "deepseek-chat",
+        kind: "deepseek",
         key,
         jsonMode: true,
       };
@@ -82,6 +92,7 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
         name: `Mistral AI (${model || "mistral-small-latest"})`,
         url: "https://api.mistral.ai/v1/chat/completions",
         model: model || "mistral-small-latest",
+        kind: "mistral",
         key,
         jsonMode: true,
       };
@@ -94,6 +105,7 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
           "",
         ),
         model: model || "default",
+        kind: "custom",
         key: key || undefined,
         jsonMode: true,
       };
@@ -114,7 +126,7 @@ export async function loadUserCustomProviders(supabase: any, userId: string): Pr
     .map(createProviderFromConfig);
 }
 
-const DEFAULT_OPENROUTER_MODELS = ["google/gemma-3-27b-it"];
+const DEFAULT_OPENROUTER_MODELS = [DEFAULT_OPENROUTER_MODEL];
 
 /** Collect every configured key for a provider: base names, numbered suffixes, comma-separated values. */
 function collectKeys(...baseNames: string[]): string[] {
@@ -141,43 +153,72 @@ function rotated<T>(items: T[]): T[] {
 }
 
 export function providers(customProviders: Provider[] = []): Provider[] {
-  const list: Provider[] = [...customProviders];
+  const list: Provider[] = [];
+  const appendCustom = (kind: CustomAiKeyConfig["provider"]) => {
+    list.push(...customProviders.filter((provider) => provider.kind === kind));
+  };
+  const groqKeys = rotated(collectKeys("Groq", "GROQ_API_KEY"));
   const geminiKeys = rotated(collectKeys("Gemini", "GEMINI_API_KEY"));
   const openrouterKeys = rotated(collectKeys("Openrouter", "OPENROUTER_API_KEY"));
   const openaiKeys = rotated(collectKeys("Openai", "OPENAI_API_KEY"));
 
-  // Hosted providers are tried before the optional local Ollama endpoint.
+  appendCustom("groq");
+  for (const key of groqKeys) {
+    list.push({
+      name: "Groq",
+      url: "https://api.groq.com/openai/v1/chat/completions",
+      model: normalizeGroqModel(process.env["GROQ_MODEL"]),
+      kind: "groq",
+      key,
+      jsonMode: true,
+    });
+  }
+  appendCustom("gemini");
   for (const key of geminiKeys) {
     list.push({
       name: "Google Gemini (free tier if available)",
       url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
       model: normalizeGeminiModel(process.env["GEMINI_MODEL"]),
+      kind: "gemini",
       key,
       jsonMode: true,
     });
   }
-  const openRouterModels = (process.env["OPENROUTER_MODELS"] || DEFAULT_OPENROUTER_MODELS.join(","))
-    .split(",")
-    .map((model) => model.trim())
-    .filter(Boolean);
+  appendCustom("openrouter");
+  const openRouterModels = [
+    ...new Set(
+      (process.env["OPENROUTER_MODELS"] || DEFAULT_OPENROUTER_MODELS.join(","))
+        .split(",")
+        .map(normalizeOpenRouterModel)
+        .filter(Boolean),
+    ),
+  ];
   for (const key of openrouterKeys) {
     for (const model of openRouterModels) {
       list.push({
         name: "OpenRouter model",
         url: "https://openrouter.ai/api/v1/chat/completions",
         model,
+        kind: "openrouter",
         key,
         jsonMode: true,
       });
     }
   }
 
+  list.push(
+    ...customProviders.filter(
+      (provider) =>
+        provider.kind !== "groq" && provider.kind !== "gemini" && provider.kind !== "openrouter",
+    ),
+  );
   const ollamaBase = process.env["OLLAMA_BASE_URL"]?.trim().replace(/\/$/, "");
   if (ollamaBase) {
     list.push({
       name: "Local Ollama",
       url: `${ollamaBase}/v1/chat/completions`,
       model: process.env["OLLAMA_MODEL"]?.trim() || "qwen2.5:7b",
+      kind: "ollama",
       jsonMode: true,
     });
   }
@@ -194,6 +235,7 @@ export function providers(customProviders: Provider[] = []): Provider[] {
         name: "OpenAI (paid fallback enabled)",
         url: "https://api.openai.com/v1/chat/completions",
         model: process.env["OPENAI_MODEL"] || "gpt-4o-mini",
+        kind: "openai",
         key,
         jsonMode: true,
       });
@@ -202,7 +244,7 @@ export function providers(customProviders: Provider[] = []): Provider[] {
 
   if (!list.length) {
     throw new Error(
-      "No AI provider is configured. Add GEMINI_API_KEY or OPENROUTER_API_KEY, or configure OLLAMA_BASE_URL. OpenAI requires AI_ALLOW_PAID_FALLBACK=true.",
+      "No AI provider is configured. Add GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY, or configure OLLAMA_BASE_URL. OpenAI requires AI_ALLOW_PAID_FALLBACK=true.",
     );
   }
   return list;
@@ -224,10 +266,7 @@ export function friendlyError(status: number, message?: string) {
 class HttpError extends Error {
   readonly status: number;
 
-  constructor(
-    status: number,
-    message: string,
-  ) {
+  constructor(status: number, message: string) {
     super(message);
     this.status = status;
   }
@@ -334,23 +373,37 @@ async function callOnce(
   p: Provider,
   system: string,
   input: string,
-  options: { jsonMode?: boolean; stream?: boolean } = {},
+  options: {
+    jsonMode?: boolean;
+    stream?: boolean;
+    maxTokens?: number;
+    reasoningEffort?: "low" | "medium";
+  } = {},
 ): Promise<string> {
   const stream = options.stream ?? true;
   const res = await fetch(p.url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(p.key ? { Authorization: `Bearer ${p.key}` } : {}),
-    },
+    headers:
+      p.kind === "openrouter" || p.url.startsWith("https://openrouter.ai/")
+        ? openRouterHeaders(p.key, { "Content-Type": "application/json" })
+        : {
+            "Content-Type": "application/json",
+            ...(p.key ? { Authorization: `Bearer ${p.key}` } : {}),
+          },
     body: JSON.stringify({
       model: p.model,
       messages: [
         { role: "system", content: system },
         { role: "user", content: input },
       ],
-      ...((options.jsonMode ?? p.jsonMode) ? { response_format: { type: "json_object" } } : {}),
       ...(p.extraBody ?? {}),
+      ...((options.jsonMode ?? p.jsonMode) ? { response_format: { type: "json_object" } } : {}),
+      temperature: 0.2,
+      max_tokens: options.maxTokens ?? 8192,
+      ...(p.kind === "openrouter" || p.url.startsWith("https://openrouter.ai/")
+        ? { provider: { allow_fallbacks: true } }
+        : {}),
+      ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
       stream,
     }),
     // A wedged provider must not keep one server request open indefinitely. Background
@@ -428,8 +481,13 @@ async function callOnce(
   return text;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const transient = (e: unknown) => !(e instanceof HttpError) || e.status === 429 || e.status >= 500;
+function reasoningEffortForModel(
+  model: string,
+  effort: "low" | "medium" | "high" = "low",
+): "low" | "medium" | undefined {
+  if (!/^openai\/gpt-oss-(?:120b|20b)$/i.test(model)) return undefined;
+  return effort === "low" ? "low" : "medium";
+}
 
 export async function testAiProvider(config: CustomAiKeyConfig): Promise<{
   success: boolean;
@@ -440,7 +498,15 @@ export async function testAiProvider(config: CustomAiKeyConfig): Promise<{
     const provider = createProviderFromConfig(config);
     const start = Date.now();
     const system = "You are an API connection tester. Reply with a short plain-text confirmation.";
-    await callOnce(provider, system, "Reply with exactly: OK.", { jsonMode: false, stream: false });
+    const reasoningEffort = reasoningEffortForModel(provider.model);
+    await withProviderRetry(() =>
+      callOnce(provider, system, "Reply with exactly: OK.", {
+        jsonMode: false,
+        stream: false,
+        maxTokens: 32,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      }),
+    );
     const latencyMs = Date.now() - start;
     return { success: true, latencyMs };
   } catch (err) {
@@ -473,11 +539,12 @@ export async function callJson<T>(args: {
   const allProviders = providers(customList);
 
   for (const p of allProviders) {
-    const attempts = p.name.startsWith("OpenRouter") ? 1 : 3;
-    let providerError: unknown = null;
-    for (let i = 0; i < attempts; i++) {
-      try {
-        const text = await callOnce(p, system, args.input);
+    try {
+      const parsed = await withProviderRetry(async () => {
+        const reasoningEffort = reasoningEffortForModel(p.model, args.effort);
+        const text = await callOnce(p, system, args.input, {
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        });
         let parsed: unknown;
         try {
           parsed = extractJson(text);
@@ -488,16 +555,12 @@ export async function callJson<T>(args: {
         const issue = schemaIssue(parsed, args.schema);
         if (issue)
           throw new HttpError(502, `The response did not match the required schema (${issue}).`);
-        args.onProvider?.({ name: p.name, model: p.model });
         return parsed as T;
-      } catch (e) {
-        providerError = e;
-        lastError = e;
-        if (!transient(e)) break; // bad key etc. → next provider
-        if (i < attempts - 1) await sleep(1500 * 2 ** i + Math.random() * 500);
-      }
-    }
-    if (providerError) {
+      });
+      args.onProvider?.({ name: p.name, model: p.model });
+      return parsed;
+    } catch (providerError) {
+      lastError = providerError;
       const reason =
         providerError instanceof Error ? providerError.message : "Unknown provider error";
       providerFailures.push(`${p.name} (${p.model}): ${reason.slice(0, 240)}`);

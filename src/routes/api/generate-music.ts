@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import { extractLyriaAudio } from "@/lib/music-generation";
 import { getGeminiMusicConfig } from "@/lib/openrouter-media-settings.server";
+import { fetchWithProviderRetry } from "@/lib/provider-http";
 
 const RequestBody = z.object({ projectId: z.string().uuid() });
 const MAX_RESPONSE_BYTES = 28 * 1024 * 1024;
@@ -214,16 +215,19 @@ export const Route = createFileRoute("/api/generate-music")({
 
         let upstream: Response;
         try {
-          upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Api-Revision": "2026-05-20",
-              "x-goog-api-key": musicConfig.apiKey,
+          upstream = await fetchWithProviderRetry(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Api-Revision": "2026-05-20",
+                "x-goog-api-key": musicConfig.apiKey,
+              },
+              body: JSON.stringify({ model: musicConfig.model, input: prompt }),
             },
-            body: JSON.stringify({ model: musicConfig.model, input: prompt }),
-            signal: AbortSignal.timeout(240_000),
-          });
+            { timeoutMs: 240_000 },
+          );
         } catch {
           return jsonError(
             "Gemini could not be reached. Try generating the soundtrack again.",

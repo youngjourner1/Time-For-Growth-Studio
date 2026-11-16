@@ -25,6 +25,7 @@ import {
 } from "@/lib/studio.functions";
 import { GEMINI_IMAGE_MODELS, GEMINI_MUSIC_MODELS, GEMINI_TTS_MODELS } from "@/lib/gemini-models";
 import { DEFAULT_GROQ_MODEL, normalizeGroqModel } from "@/lib/groq-model";
+import { DEFAULT_OPENROUTER_MODEL, normalizeOpenRouterModel } from "@/lib/openrouter-model";
 import type { Json } from "@/integrations/supabase/types";
 
 export type CustomKeyItem = {
@@ -104,8 +105,8 @@ const PROVIDER_PRESETS: Record<
     icon: "🌐",
     badgeColor: "bg-purple-500/15 text-purple-400 border-purple-500/30",
     placeholder: "sk-or-v1-...",
-    defaultModel: "google/gemma-3-27b-it",
-    hint: "Gemma 3 27B · access 100s of models",
+    defaultModel: DEFAULT_OPENROUTER_MODEL,
+    hint: "Free router · selects an available free model",
   },
   openai: {
     name: "OpenAI",
@@ -198,7 +199,11 @@ export function CustomAiKeysSection({
     ? savedCustomKeys
         .filter(isCustomKeyItem)
         .map((key) =>
-          key.provider === "groq" ? { ...key, model: normalizeGroqModel(key.model) } : key,
+          key.provider === "groq"
+            ? { ...key, model: normalizeGroqModel(key.model) }
+            : key.provider === "openrouter"
+              ? { ...key, model: normalizeOpenRouterModel(key.model) }
+              : key,
         )
     : [];
   const savedGeminiKey = customKeys.find(

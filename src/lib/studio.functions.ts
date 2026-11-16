@@ -12,6 +12,7 @@ import {
   parseGeminiModelCatalog,
   parseGeminiTtsModelCatalog,
 } from "@/lib/gemini-models";
+import { fetchWithProviderRetry, openRouterHeaders } from "@/lib/provider-http";
 import { z } from "zod";
 
 const Id = z.object({ id: z.string().uuid() });
@@ -175,7 +176,8 @@ export const getAiProviderStatus = createServerFn({ method: "GET" })
       openai:
         (paidFallback && hasServerKey("OPENAI_API_KEY", "Openai")) ||
         enabledCustom.some((k) => k.provider === "openai"),
-      groq: enabledCustom.some((k) => k.provider === "groq"),
+      groq:
+        hasServerKey("GROQ_API_KEY", "Groq") || enabledCustom.some((k) => k.provider === "groq"),
       deepseek: enabledCustom.some((k) => k.provider === "deepseek"),
       mistral: enabledCustom.some((k) => k.provider === "mistral"),
       ollama:
@@ -237,10 +239,11 @@ export const testAiKey = createServerFn({ method: "POST" })
 export const getOpenRouterModels = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
-    const response = await fetch("https://openrouter.ai/api/v1/models", {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await fetchWithProviderRetry(
+      "https://openrouter.ai/api/v1/models",
+      { headers: openRouterHeaders(undefined, { Accept: "application/json" }) },
+      { timeoutMs: 15_000 },
+    );
     if (!response.ok) {
       throw new Error(`Could not load the OpenRouter model catalog (${response.status}).`);
     }
@@ -257,12 +260,12 @@ export const getGeminiModels = createServerFn({ method: "POST" })
       data.keyId,
       "gemini",
     );
-    const response = await fetch(
+    const response = await fetchWithProviderRetry(
       "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       {
         headers: { Accept: "application/json", "x-goog-api-key": apiKey },
-        signal: AbortSignal.timeout(15_000),
       },
+      { timeoutMs: 15_000 },
     );
     if (!response.ok) {
       throw new Error(`Could not load the Gemini model catalog (${response.status}).`);
@@ -280,12 +283,12 @@ export const getGeminiImageModels = createServerFn({ method: "POST" })
       data.keyId,
       "gemini",
     );
-    const response = await fetch(
+    const response = await fetchWithProviderRetry(
       "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       {
         headers: { Accept: "application/json", "x-goog-api-key": apiKey },
-        signal: AbortSignal.timeout(15_000),
       },
+      { timeoutMs: 15_000 },
     );
     if (!response.ok) {
       throw new Error(`Could not load the Gemini image model catalog (${response.status}).`);
@@ -303,12 +306,12 @@ export const getGeminiTtsModels = createServerFn({ method: "POST" })
       data.keyId,
       "gemini",
     );
-    const response = await fetch(
+    const response = await fetchWithProviderRetry(
       "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       {
         headers: { Accept: "application/json", "x-goog-api-key": apiKey },
-        signal: AbortSignal.timeout(15_000),
       },
+      { timeoutMs: 15_000 },
     );
     if (!response.ok) {
       throw new Error(`Could not load the Gemini speech model catalog (${response.status}).`);
@@ -335,12 +338,12 @@ export const getSavedProviderModels = createServerFn({ method: "POST" })
       data.provider,
     );
     if (data.provider === "gemini") {
-      const response = await fetch(
+      const response = await fetchWithProviderRetry(
         "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
         {
           headers: { Accept: "application/json", "x-goog-api-key": apiKey },
-          signal: AbortSignal.timeout(15_000),
         },
+        { timeoutMs: 15_000 },
       );
       if (!response.ok) {
         throw new Error(`Could not load the Gemini model catalog (${response.status}).`);
@@ -350,14 +353,18 @@ export const getSavedProviderModels = createServerFn({ method: "POST" })
 
     const response =
       data.provider === "openrouter"
-        ? await fetch("https://openrouter.ai/api/v1/models", {
-            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-            signal: AbortSignal.timeout(15_000),
-          })
-        : await fetch(MODEL_CATALOG_URLS[data.provider], {
-            headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-            signal: AbortSignal.timeout(15_000),
-          });
+        ? await fetchWithProviderRetry(
+            "https://openrouter.ai/api/v1/models",
+            { headers: openRouterHeaders(apiKey, { Accept: "application/json" }) },
+            { timeoutMs: 15_000 },
+          )
+        : await fetchWithProviderRetry(
+            MODEL_CATALOG_URLS[data.provider],
+            {
+              headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
+            },
+            { timeoutMs: 15_000 },
+          );
     if (!response.ok) {
       throw new Error(
         `Could not load the ${PROVIDER_LABELS[data.provider]} model catalog (${response.status}).`,
@@ -372,10 +379,11 @@ export const getSavedProviderModels = createServerFn({ method: "POST" })
 export const getOpenRouterImageModels = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
-    const response = await fetch("https://openrouter.ai/api/v1/images/models", {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await fetchWithProviderRetry(
+      "https://openrouter.ai/api/v1/images/models",
+      { headers: openRouterHeaders(undefined, { Accept: "application/json" }) },
+      { timeoutMs: 15_000 },
+    );
     if (!response.ok) {
       throw new Error(`Could not load the OpenRouter image model catalog (${response.status}).`);
     }
@@ -385,10 +393,11 @@ export const getOpenRouterImageModels = createServerFn({ method: "GET" })
 export const getOpenRouterAudioModels = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
-    const response = await fetch("https://openrouter.ai/api/v1/models?output_modalities=audio", {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await fetchWithProviderRetry(
+      "https://openrouter.ai/api/v1/models?output_modalities=audio",
+      { headers: openRouterHeaders(undefined, { Accept: "application/json" }) },
+      { timeoutMs: 15_000 },
+    );
     if (!response.ok) {
       throw new Error(`Could not load the OpenRouter audio model catalog (${response.status}).`);
     }
