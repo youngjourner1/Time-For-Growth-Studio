@@ -7,6 +7,8 @@
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 import type { Plugin } from "vite";
 
+const LOCAL_PIPELINE_TICK_INTERVAL_MS = 5_000;
+
 type PipelineTickResult = {
   selected: number;
   completedWithoutThrowing: number;
@@ -43,8 +45,8 @@ function localPipelineScheduler(): Plugin {
         }
       };
 
-      console.info("[local-pipeline-scheduler] Enabled for local development.");
-      const timer = setInterval(() => void runTick(), 60_000);
+      console.info("[local-pipeline-scheduler] Enabled for local development (5s interval).");
+      const timer = setInterval(() => void runTick(), LOCAL_PIPELINE_TICK_INTERVAL_MS);
       server.httpServer?.once("close", () => {
         stopped = true;
         clearInterval(timer);

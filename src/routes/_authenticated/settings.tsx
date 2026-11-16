@@ -4,7 +4,6 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { getAiProviderStatus, getUsage, getWorkspace, saveSettings } from "@/lib/studio.functions";
 import { CustomAiKeysSection } from "@/components/CustomAiKeysSection";
-import { YoutubeConnectionSection } from "@/components/YoutubeConnectionSection";
 import type { Json } from "@/integrations/supabase/types";
 
 export const Route = createFileRoute("/_authenticated/settings")({
@@ -114,8 +113,8 @@ function Settings() {
           Image generation:{" "}
           <b>
             {ai
-              ? ai.openrouterImagesConfigured
-                ? "OpenRouter configured"
+              ? ai.imagesConfigured
+                ? `${ai.imageProvider === "gemini" ? "Gemini" : "OpenRouter"} configured`
                 : "Not configured"
               : "Checking…"}
           </b>
@@ -124,8 +123,8 @@ function Settings() {
           Voiceover:{" "}
           <b>
             {ai
-              ? ai.openrouterVoiceConfigured
-                ? "OpenRouter configured"
+              ? ai.voiceConfigured
+                ? `${ai.audioProvider === "gemini" ? "Gemini" : "OpenRouter"} configured`
                 : "Not configured"
               : "Checking…"}
           </b>
@@ -162,8 +161,6 @@ function Settings() {
 
       {/* Custom AI Models & API Keys Management */}
       <CustomAiKeysSection prefs={prefs} onSavePrefs={handleSavePrefs} />
-
-      <YoutubeConnectionSection />
 
       {/* AI Usage Log */}
       <section className="rounded-xl border border-border bg-card p-5">

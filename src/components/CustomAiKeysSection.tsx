@@ -24,6 +24,7 @@ import {
   testSavedProviderModel,
 } from "@/lib/studio.functions";
 import { GEMINI_IMAGE_MODELS, GEMINI_MUSIC_MODELS, GEMINI_TTS_MODELS } from "@/lib/gemini-models";
+import { DEFAULT_GROQ_MODEL, normalizeGroqModel } from "@/lib/groq-model";
 import type { Json } from "@/integrations/supabase/types";
 
 export type CustomKeyItem = {
@@ -87,8 +88,8 @@ const PROVIDER_PRESETS: Record<
     icon: "⚡",
     badgeColor: "bg-orange-500/15 text-orange-400 border-orange-500/30",
     placeholder: "gsk_...",
-    defaultModel: "llama-3.3-70b-versatile",
-    hint: "Llama 3.3 70B Versatile · ultra-fast inference",
+    defaultModel: DEFAULT_GROQ_MODEL,
+    hint: "GPT OSS 20B · fast open-weight model",
   },
   gemini: {
     name: "Google Gemini",
@@ -193,7 +194,13 @@ export function CustomAiKeysSection({
   const [isSaving, setIsSaving] = useState(false);
 
   const savedCustomKeys = prefs["custom_ai_keys"];
-  const customKeys = Array.isArray(savedCustomKeys) ? savedCustomKeys.filter(isCustomKeyItem) : [];
+  const customKeys = Array.isArray(savedCustomKeys)
+    ? savedCustomKeys
+        .filter(isCustomKeyItem)
+        .map((key) =>
+          key.provider === "groq" ? { ...key, model: normalizeGroqModel(key.model) } : key,
+        )
+    : [];
   const savedGeminiKey = customKeys.find(
     (key) =>
       key.provider === "gemini" &&
@@ -879,6 +886,9 @@ export function CustomAiKeysSection({
         <div className="grid gap-4 md:grid-cols-2">
           <div className="grid content-start gap-2 rounded-md border border-border p-3">
             <h4 className="text-xs font-semibold">Image generation</h4>
+            <p className="text-[11px] text-muted-foreground">
+              This selection is used for generated scene images and thumbnails.
+            </p>
             <label className="grid gap-1">
               <span className="text-[11px] text-muted-foreground">Provider</span>
               <select

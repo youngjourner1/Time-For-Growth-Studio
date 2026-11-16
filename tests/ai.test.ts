@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from "../src/lib/gemini-model.ts";
-import { providers } from "../src/lib/ai.server.ts";
+import { createProviderFromConfig, providers } from "../src/lib/ai.server.ts";
+import { DEFAULT_GROQ_MODEL, normalizeGroqModel } from "../src/lib/groq-model.ts";
 
 test("Gemini uses the current Flash model by default", () => {
   assert.equal(normalizeGeminiModel(""), DEFAULT_GEMINI_MODEL);
@@ -10,6 +11,21 @@ test("Gemini uses the current Flash model by default", () => {
 test("legacy Gemini 2.5 Flash model IDs are upgraded", () => {
   assert.equal(normalizeGeminiModel("models/gemini-2.5-flash"), DEFAULT_GEMINI_MODEL);
   assert.equal(normalizeGeminiModel("gemini-2.5-flash"), DEFAULT_GEMINI_MODEL);
+});
+
+test("Groq defaults and upgrades the restricted legacy model", () => {
+  assert.equal(normalizeGroqModel(""), DEFAULT_GROQ_MODEL);
+  assert.equal(normalizeGroqModel("llama-3.3-70b-versatile"), DEFAULT_GROQ_MODEL);
+  assert.equal(normalizeGroqModel("custom-model"), "custom-model");
+  assert.equal(
+    createProviderFromConfig({
+      id: "groq",
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      apiKey: "test-groq-key",
+    }).model,
+    DEFAULT_GROQ_MODEL,
+  );
 });
 
 test("legacy Lovable credentials are never used as an AI provider", () => {

@@ -16,6 +16,7 @@ import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated/create'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
+import { Route as AuthenticatedYoutubeRouteImport } from './routes/_authenticated/youtube'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
@@ -58,6 +59,11 @@ const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
 const AuthenticatedStudioRoute = AuthenticatedStudioRouteImport.update({
   id: '/studio',
   path: '/studio',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedYoutubeRoute = AuthenticatedYoutubeRouteImport.update({
+  id: '/youtube',
+  path: '/youtube',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const ApiGenerateImageRoute = ApiGenerateImageRouteImport.update({
@@ -114,6 +120,7 @@ export interface FileRoutesByFullPath {
   '/create': typeof AuthenticatedCreateRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
@@ -131,6 +138,7 @@ export interface FileRoutesByTo {
   '/create': typeof AuthenticatedCreateRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
+  '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
@@ -150,6 +158,7 @@ export interface FileRoutesById {
   '/_authenticated/create': typeof AuthenticatedCreateRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
+  '/_authenticated/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/create'
     | '/settings'
     | '/studio'
+    | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/render-video'
@@ -186,6 +196,7 @@ export interface FileRouteTypes {
     | '/create'
     | '/settings'
     | '/studio'
+    | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/render-video'
@@ -204,6 +215,7 @@ export interface FileRouteTypes {
     | '/_authenticated/create'
     | '/_authenticated/settings'
     | '/_authenticated/studio'
+    | '/_authenticated/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/render-video'
@@ -280,6 +292,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedStudioRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/youtube': {
+      id: '/_authenticated/youtube'
+      path: '/youtube'
+      fullPath: '/youtube'
+      preLoaderRoute: typeof AuthenticatedYoutubeRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/api/generate-image': {
       id: '/api/generate-image'
       path: '/api/generate-image'
@@ -351,6 +370,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedCreateRoute: typeof AuthenticatedCreateRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedStudioRoute: typeof AuthenticatedStudioRoute
+  AuthenticatedYoutubeRoute: typeof AuthenticatedYoutubeRoute
   AuthenticatedProjectsIdRoute: typeof AuthenticatedProjectsIdRoute
 }
 
@@ -359,6 +379,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedCreateRoute: AuthenticatedCreateRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedStudioRoute: AuthenticatedStudioRoute,
+  AuthenticatedYoutubeRoute: AuthenticatedYoutubeRoute,
   AuthenticatedProjectsIdRoute: AuthenticatedProjectsIdRoute,
 }
 

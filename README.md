@@ -51,7 +51,7 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 ## Background processing
 
-For local development, `npm run dev` starts an in-process scheduler that checks for queued projects immediately and then once per minute. Keep the local server running; projects continue processing when you close the browser. The browser only polls progress. This local scheduler uses the Supabase service-role key already configured in `.env`; it does not call Lovable or require `LOVABLE_CRON_SECRET`.
+For local development, `npm run dev` starts an in-process scheduler that checks for queued projects immediately and then every five seconds, so new projects and retries are picked up quickly. Keep the local server running; projects continue processing when you close the browser. The browser only polls progress. This local scheduler uses the Supabase service-role key already configured in `.env`; it does not call Lovable or require `LOVABLE_CRON_SECRET`.
 
 For a remote deployment, configure its scheduler to `POST` to `/api/public/hooks/pipeline-tick` with the header:
 

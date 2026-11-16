@@ -1,4 +1,5 @@
 import { normalizeGeminiModel } from "./gemini-model.ts";
+import { normalizeGroqModel } from "./groq-model.ts";
 
 /**
  * Writing AI with provider rotation and optional local fallback.
@@ -32,14 +33,16 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
   const key = config.apiKey?.trim();
 
   switch (p) {
-    case "groq":
+    case "groq": {
+      const groqModel = normalizeGroqModel(model);
       return {
-        name: `Groq (${model || "llama-3.3-70b-versatile"})`,
+        name: `Groq (${groqModel})`,
         url: "https://api.groq.com/openai/v1/chat/completions",
-        model: model || "llama-3.3-70b-versatile",
+        model: groqModel,
         key,
         jsonMode: true,
       };
+    }
     case "gemini": {
       const geminiModel = normalizeGeminiModel(model);
       return {
