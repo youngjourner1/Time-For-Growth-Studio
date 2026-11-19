@@ -16,6 +16,7 @@ import {
   Play,
   Sliders,
   Sparkles,
+  Plus,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.functions";
@@ -115,6 +116,24 @@ export function RenderVideoTab({
   const [customImages, setCustomImages] = useState<
     Record<number, { file: File; previewUrl: string }>
   >({});
+
+  // Editable scenes list (initialized from props, can be added to or deleted)
+  const [editableScenes, setEditableScenes] = useState<Scene[]>(() =>
+    scenes && scenes.length > 0 ? scenes : [],
+  );
+
+  // Sync with scenes prop if it changes from empty to populated
+  useEffect(() => {
+    if (scenes && scenes.length > 0 && editableScenes.length === 0) {
+      setEditableScenes(scenes);
+    }
+  }, [scenes]);
+
+  // Per-scene camera motion overrides
+  const [sceneCameraMotions, setSceneCameraMotions] = useState<Record<number, string>>({});
+
+  // Per-scene custom narration/caption overrides
+  const [sceneNarrations, setSceneNarrations] = useState<Record<number, string>>({});
 
   // Render settings
   const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">(isShort ? "9:16" : "16:9");
@@ -467,13 +486,58 @@ export function RenderVideoTab({
     }));
   };
 
+  // Add a blank scene slot
+  const handleAddSceneSlot = () => {
+    const nextNum =
+      editableScenes.length > 0
+        ? Math.max(...editableScenes.map((s) => s.scene_number)) + 1
+        : 1;
+    const newScene: Scene = {
+      id: `custom_scene_${nextNum}_${Date.now()}`,
+      scene_number: nextNum,
+      narration: "",
+      duration_seconds: 5,
+      camera: "zoom_in",
+      image_url: null,
+    };
+    setEditableScenes((prev) => [...prev, newScene]);
+  };
+
+  // Remove a scene slot
+  const handleRemoveSceneSlot = (sceneNumber: number) => {
+    const img = customImages[sceneNumber];
+    if (img) URL.revokeObjectURL(img.previewUrl);
+    setCustomImages((prev) => {
+      const copy = { ...prev };
+      delete copy[sceneNumber];
+      return copy;
+    });
+    setEditableScenes((prev) => prev.filter((s) => s.scene_number !== sceneNumber));
+  };
+
   // Handle bulk scene images upload
   const handleBulkImagesChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     const fileList = Array.from(files);
+    // Sort naturally by filename (e.g. 1.png, 2.png, 10.png)
+    fileList.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
     const updated: Record<number, { file: File; previewUrl: string }> = { ...customImages };
+    let currentScenes = [...editableScenes];
+
+    // If no scenes exist yet, dynamically initialize scene slots from the uploaded files!
+    if (currentScenes.length === 0) {
+      currentScenes = fileList.map((_, idx) => ({
+        id: `custom_scene_${idx + 1}`,
+        scene_number: idx + 1,
+        narration: "",
+        duration_seconds: 5,
+        camera: idx % 2 === 1 ? "zoom_out" : "zoom_in",
+        image_url: null,
+      }));
+    }
 
     fileList.forEach((file, index) => {
       // Try to match by filename like "scene-01", "scene-2", "scene_3", "1.png"
@@ -485,7 +549,22 @@ export function RenderVideoTab({
         sceneNum = index + 1;
       }
 
-      if (sceneNum >= 1 && sceneNum <= scenes.length) {
+      // If sceneNum exceeds current scenes, add slots up to sceneNum
+      if (sceneNum > currentScenes.length) {
+        while (currentScenes.length < sceneNum) {
+          const nextNum = currentScenes.length + 1;
+          currentScenes.push({
+            id: `custom_scene_${nextNum}`,
+            scene_number: nextNum,
+            narration: "",
+            duration_seconds: 5,
+            camera: nextNum % 2 === 0 ? "zoom_out" : "zoom_in",
+            image_url: null,
+          });
+        }
+      }
+
+      if (sceneNum >= 1) {
         const existing = updated[sceneNum];
         if (existing) URL.revokeObjectURL(existing.previewUrl);
         updated[sceneNum] = {
@@ -495,12 +574,19 @@ export function RenderVideoTab({
       }
     });
 
+    setEditableScenes(currentScenes);
     setCustomImages(updated);
   };
 
   // Submit and start the rendering process
   const handleStartRender = async () => {
     setSubmitError(null);
+
+    if (editableScenes.length === 0) {
+      setSubmitError("Please add at least one scene or upload scene images before rendering.");
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -517,6 +603,7 @@ export function RenderVideoTab({
       formData.append("audioPolish", String(audioPolish));
       formData.append("visualPolish", String(visualPolish));
       formData.append("aiMotionGraphics", String(aiMotionGraphics));
+      formData.append("scene_count", String(editableScenes.length));
 
       if (voiceoverFile) {
         formData.append("voiceover", voiceoverFile);
@@ -526,9 +613,18 @@ export function RenderVideoTab({
         formData.append("music", musicFile);
       }
 
-      // Append custom scene images
-      Object.entries(customImages).forEach(([sceneNum, item]) => {
-        formData.append(`scene_image_${sceneNum}`, item.file);
+      // Append custom scene images, narration text, and camera motion overrides
+      editableScenes.forEach((s) => {
+        const customImg = customImages[s.scene_number];
+        if (customImg) {
+          formData.append(`scene_image_${s.scene_number}`, customImg.file);
+        }
+        const narration = sceneNarrations[s.scene_number] ?? s.narration ?? "";
+        if (narration.trim()) {
+          formData.append(`scene_narration_${s.scene_number}`, narration.trim());
+        }
+        const camera = sceneCameraMotions[s.scene_number] ?? s.camera ?? "zoom_in";
+        formData.append(`scene_camera_${s.scene_number}`, camera);
       });
 
       const response = await fetch("/api/render-video", {
@@ -564,7 +660,7 @@ export function RenderVideoTab({
     }
   };
 
-  const imagesCount = scenes.filter(
+  const imagesCount = editableScenes.filter(
     (s) => customImages[s.scene_number] || (s.image_url && s.image_url.trim()),
   ).length;
 
@@ -586,7 +682,7 @@ export function RenderVideoTab({
           </div>
           <div className="flex items-center gap-3">
             <span className="rounded-full bg-secondary px-3 py-1 text-xs font-semibold">
-              {imagesCount}/{scenes.length} Scenes Imaged
+              {imagesCount}/{editableScenes.length} Scenes Imaged
             </span>
             <span
               className={`rounded-full px-3 py-1 text-xs font-semibold ${
@@ -982,96 +1078,192 @@ export function RenderVideoTab({
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-[10px] text-background">
                 3
               </span>
-              Scene Images ({scenes.length} Scenes)
+              Scene Images ({editableScenes.length} Scenes)
             </h3>
             <p className="text-xs text-muted-foreground mt-1">
-              Use generated storyboard images or upload your own custom scene images from your
-              computer.
+              Provide scene images and optional captions. Each scene will be timed to your voiceover
+              or standard 5s duration.
             </p>
           </div>
 
-          {/* Bulk Images Upload */}
-          <label className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors shadow-sm">
-            <Upload className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>Upload Multiple Scene Images</span>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={handleBulkImagesChange}
-              className="hidden"
-            />
-          </label>
+          <div className="flex items-center gap-2">
+            {/* Add Scene Slot */}
+            <button
+              type="button"
+              onClick={handleAddSceneSlot}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold hover:bg-accent transition-colors shadow-sm"
+            >
+              <Plus className="h-3.5 w-3.5 text-primary" />
+              <span>Add Scene Slot</span>
+            </button>
+
+            {/* Bulk Images Upload */}
+            <label className="inline-flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold cursor-pointer hover:bg-accent transition-colors shadow-sm">
+              <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Upload Multiple Scene Images</span>
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleBulkImagesChange}
+                className="hidden"
+              />
+            </label>
+          </div>
         </div>
 
-        {/* Scene Cards Grid */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {scenes.map((s) => {
-            const custom = customImages[s.scene_number];
-            const activeImage = custom?.previewUrl || s.image_url;
-
-            return (
-              <div
-                key={s.id}
-                className="rounded-lg border border-border bg-background p-3 flex flex-col justify-between space-y-2"
+        {/* Empty State */}
+        {editableScenes.length === 0 ? (
+          <div className="rounded-lg border-2 border-dashed border-border p-8 text-center bg-accent/10 space-y-3">
+            <Film className="h-8 w-8 mx-auto text-muted-foreground opacity-50" />
+            <p className="text-sm font-semibold">No scenes configured yet</p>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Upload multiple scene images from your computer or click &ldquo;Add Scene Slot&rdquo; to
+              create scene slots manually.
+            </p>
+            <div className="flex flex-wrap justify-center gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer hover:bg-primary/90">
+                <Upload className="h-3.5 w-3.5" />
+                <span>Select Images</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={handleBulkImagesChange}
+                  className="hidden"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleAddSceneSlot}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-2 text-xs font-semibold hover:bg-accent"
               >
-                {/* Scene Header */}
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-muted-foreground">
-                    Scene {String(s.scene_number).padStart(2, "0")}
-                  </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      custom
-                        ? "bg-purple-500/15 text-purple-400"
-                        : s.image_url
-                          ? "bg-emerald-500/15 text-emerald-400"
-                          : "bg-amber-500/15 text-amber-500"
-                    }`}
-                  >
-                    {custom ? "Custom" : s.image_url ? "Generated" : "Missing Image"}
-                  </span>
-                </div>
+                <Plus className="h-3.5 w-3.5 text-primary" /> Add Scene Slot
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* Scene Cards Grid */
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {editableScenes.map((s) => {
+              const custom = customImages[s.scene_number];
+              const activeImage = custom?.previewUrl || s.image_url;
+              const currentCamera = sceneCameraMotions[s.scene_number] ?? s.camera ?? "zoom_in";
+              const currentNarration = sceneNarrations[s.scene_number] ?? s.narration ?? "";
+              const estimatedSec = voiceoverDuration
+                ? (voiceoverDuration / editableScenes.length).toFixed(1)
+                : "5.0";
 
-                {/* Image Preview Box */}
-                <div className="relative aspect-video w-full overflow-hidden rounded-md border border-border bg-muted/40 flex items-center justify-center">
-                  {activeImage ? (
-                    <img
-                      src={activeImage}
-                      alt={`Scene ${s.scene_number}`}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="text-center p-2 text-muted-foreground">
-                      <Film className="h-6 w-6 mx-auto mb-1 opacity-40" />
-                      <span className="text-[10px]">No image yet</span>
+              return (
+                <div
+                  key={s.id}
+                  className="rounded-lg border border-border bg-background p-3 flex flex-col justify-between space-y-2.5"
+                >
+                  {/* Scene Header */}
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-foreground">
+                        Scene {String(s.scene_number).padStart(2, "0")}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground">({estimatedSec}s)</span>
                     </div>
-                  )}
+
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          custom
+                            ? "bg-purple-500/15 text-purple-400"
+                            : s.image_url
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : "bg-amber-500/15 text-amber-500"
+                        }`}
+                      >
+                        {custom ? "Custom" : s.image_url ? "Generated" : "Missing Image"}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSceneSlot(s.scene_number)}
+                        className="rounded p-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                        title="Remove scene"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Image Preview Box */}
+                  <div className="relative aspect-video w-full overflow-hidden rounded-md border border-border bg-muted/40 flex items-center justify-center">
+                    {activeImage ? (
+                      <img
+                        src={activeImage}
+                        alt={`Scene ${s.scene_number}`}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-center p-2 text-muted-foreground">
+                        <Film className="h-6 w-6 mx-auto mb-1 opacity-40" />
+                        <span className="text-[10px]">No image uploaded</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Camera Motion Selector */}
+                  <div className="flex items-center justify-between gap-1 text-[11px]">
+                    <span className="text-muted-foreground font-medium text-[10px]">Motion:</span>
+                    <select
+                      value={currentCamera}
+                      onChange={(e) =>
+                        setSceneCameraMotions((prev) => ({
+                          ...prev,
+                          [s.scene_number]: e.target.value,
+                        }))
+                      }
+                      className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium"
+                    >
+                      <option value="zoom_in">Zoom In</option>
+                      <option value="zoom_out">Zoom Out</option>
+                      <option value="pan_left">Pan Left</option>
+                      <option value="pan_right">Pan Right</option>
+                      <option value="static">Static</option>
+                    </select>
+                  </div>
+
+                  {/* Caption / Narration Input */}
+                  <div className="space-y-1">
+                    <textarea
+                      rows={2}
+                      placeholder="Caption / narration for this scene..."
+                      value={currentNarration}
+                      onChange={(e) =>
+                        setSceneNarrations((prev) => ({
+                          ...prev,
+                          [s.scene_number]: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded border border-border bg-card p-1.5 text-[11px] placeholder:text-muted-foreground/50 resize-none font-sans"
+                    />
+                  </div>
+
+                  {/* Upload Image Button */}
+                  <label className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border py-1.5 text-[11px] font-semibold hover:bg-accent cursor-pointer transition-colors">
+                    <Upload className="h-3 w-3" />
+                    <span>{activeImage ? "Replace Image" : "Upload Image"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleSceneImageChange(s.scene_number, f);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
-
-                {/* Narration Preview */}
-                <p className="text-[11px] text-muted-foreground line-clamp-2">
-                  {s.narration || "No narration"}
-                </p>
-
-                {/* Upload Button */}
-                <label className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-border py-1.5 text-[11px] font-semibold hover:bg-accent cursor-pointer transition-colors">
-                  <Upload className="h-3 w-3" />
-                  <span>{activeImage ? "Replace Image" : "Upload Image"}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleSceneImageChange(s.scene_number, f);
-                    }}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Primary Action Button */}

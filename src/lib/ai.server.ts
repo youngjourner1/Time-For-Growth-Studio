@@ -308,20 +308,23 @@ function schemaIssue(
   depth = 0,
 ): string | null {
   if (depth > 20) return `${path} is nested too deeply`;
-  if (Array.isArray(schema.enum) && !schema.enum.some((allowed: unknown) => allowed === value)) {
+  const enumVals = schema["enum"];
+  if (Array.isArray(enumVals) && !enumVals.some((allowed: unknown) => allowed === value)) {
     return `${path} is not an allowed value`;
   }
 
-  switch (schema.type) {
+  const sType = schema["type"];
+  switch (sType) {
     case "object": {
       if (!value || typeof value !== "object" || Array.isArray(value))
         return `${path} must be an object`;
       const object = value as Record<string, unknown>;
-      for (const key of (schema.required ?? []) as string[]) {
+      const requiredList = (schema["required"] ?? []) as string[];
+      for (const key of requiredList) {
         if (!(key in object)) return `${path}.${key} is required`;
       }
-      const properties = (schema.properties ?? {}) as Record<string, Record<string, any>>;
-      if (schema.additionalProperties === false) {
+      const properties = (schema["properties"] ?? {}) as Record<string, Record<string, any>>;
+      if (schema["additionalProperties"] === false) {
         const unknownKey = Object.keys(object).find((key) => !(key in properties));
         if (unknownKey) return `${path}.${unknownKey} is unexpected`;
       }
@@ -335,25 +338,31 @@ function schemaIssue(
     }
     case "array": {
       if (!Array.isArray(value)) return `${path} must be an array`;
-      if (typeof schema.minItems === "number" && value.length < schema.minItems)
+      const minItems = schema["minItems"];
+      if (typeof minItems === "number" && value.length < minItems)
         return `${path} has too few items`;
-      if (typeof schema.maxItems === "number" && value.length > schema.maxItems)
+      const maxItems = schema["maxItems"];
+      if (typeof maxItems === "number" && value.length > maxItems)
         return `${path} has too many items`;
-      if (schema.items) {
+      const items = schema["items"];
+      if (items) {
         for (let i = 0; i < value.length; i++) {
-          const issue = schemaIssue(value[i], schema.items, `${path}[${i}]`, depth + 1);
+          const issue = schemaIssue(value[i], items, `${path}[${i}]`, depth + 1);
           if (issue) return issue;
         }
       }
       return null;
     }
-    case "string":
+    case "string": {
       if (typeof value !== "string") return `${path} must be a string`;
-      if (typeof schema.minLength === "number" && value.length < schema.minLength)
+      const minLen = schema["minLength"];
+      if (typeof minLen === "number" && value.length < minLen)
         return `${path} is too short`;
-      if (typeof schema.maxLength === "number" && value.length > schema.maxLength)
+      const maxLen = schema["maxLength"];
+      if (typeof maxLen === "number" && value.length > maxLen)
         return `${path} is too long`;
       return null;
+    }
     case "integer":
       return typeof value === "number" && Number.isInteger(value)
         ? null

@@ -123,8 +123,9 @@ export const Route = createFileRoute("/api/render-video")({
           return jsonError("Authentication token is required.", 401);
         }
 
-        const supabaseUrl = process.env["SUPABASE_URL"];
-        const publishableKey = process.env["SUPABASE_PUBLISHABLE_KEY"];
+        const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+        const publishableKey =
+          process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
         if (!supabaseUrl || !publishableKey) {
           return jsonError("Supabase is not configured on the server.", 503);
         }
@@ -186,12 +187,77 @@ export const Route = createFileRoute("/api/render-video")({
         ]);
 
         const rawScenes = (scenesRes.data ?? []) as RenderSceneRow[];
+
+        // Extract any custom scene uploads or extra scene numbers from formData
+        const customSceneNumbers: number[] = [];
+        for (const key of formData.keys()) {
+          const match = /^scene_image_(\d+)$/.exec(key);
+          if (match && match[1]) {
+            const file = formData.get(key) as File | null;
+            if (file && typeof file === "object" && file.size > 0) {
+              customSceneNumbers.push(parseInt(match[1], 10));
+            }
+          }
+        }
+        customSceneNumbers.sort((a, b) => a - b);
+
+        if (rawScenes.length === 0 && customSceneNumbers.length === 0) {
+          return jsonError(
+            "No scenes found to render. Please upload scene images or generate a storyboard first.",
+            400,
+          );
+        }
+
+        // If no DB scenes exist, synthesize scenes from custom scene image uploads
         if (rawScenes.length === 0) {
-          return jsonError("Project does not have any storyboard scenes to render.", 400);
+          for (const num of customSceneNumbers) {
+            const narration = (formData.get(`scene_narration_${num}`) as string) || "";
+            const camera = (formData.get(`scene_camera_${num}`) as string) || "zoom_in";
+            rawScenes.push({
+              id: `custom_scene_${num}`,
+              scene_number: num,
+              narration,
+              duration_seconds: 5,
+              camera,
+              image_prompt: null,
+              image_url: null,
+            });
+          }
+        } else {
+          // Merge any extra custom scene slots user added beyond existing DB scenes
+          const existingNums = new Set(rawScenes.map((s) => s.scene_number));
+          for (const num of customSceneNumbers) {
+            if (!existingNums.has(num)) {
+              const narration = (formData.get(`scene_narration_${num}`) as string) || "";
+              const camera = (formData.get(`scene_camera_${num}`) as string) || "zoom_in";
+              rawScenes.push({
+                id: `custom_scene_${num}`,
+                scene_number: num,
+                narration,
+                duration_seconds: 5,
+                camera,
+                image_prompt: null,
+                image_url: null,
+              });
+            }
+          }
+          rawScenes.sort((a, b) => a.scene_number - b.scene_number);
+        }
+
+        // Apply any user-edited narration or camera overrides from form data
+        for (const s of rawScenes) {
+          const customNarration = formData.get(`scene_narration_${s.scene_number}`) as string | null;
+          if (customNarration !== null && typeof customNarration === "string" && customNarration.trim()) {
+            s.narration = customNarration.trim();
+          }
+          const customCamera = formData.get(`scene_camera_${s.scene_number}`) as string | null;
+          if (customCamera !== null && typeof customCamera === "string" && customCamera.trim()) {
+            s.camera = customCamera.trim();
+          }
         }
 
         let motionGraphics: Record<number, string> | undefined;
-        if (aiMotionGraphics) {
+        if (aiMotionGraphics && rawScenes.some((scene) => scene.narration?.trim())) {
           const minuteLimit = await admin.rpc("consume_api_rate_limit", {
             _user_id: userId,
             _action: "motion_graphics_generation_minute",

@@ -209,7 +209,7 @@ export async function runFoundationCore({ context, data }: { context: CoreCtx; d
     outline: { heading: string; purpose: string; beats: string[] }[];
   };
   let usedProvider: { name: string; model: string } | undefined;
-  let out = savedPipeline.foundation_payload as FoundationPayload | undefined;
+  let out = savedPipeline["foundation_payload"] as FoundationPayload | undefined;
   if (!out || !Array.isArray(out.outline) || !out.outline.length) {
     out = await callJson<FoundationPayload>({
       userId: context.userId,
@@ -362,7 +362,7 @@ export async function runScriptSectionCore({ context, data }: { context: CoreCtx
     .maybeSingle();
   if (stateError || !projectState) throw new Error("Could not load the script checkpoint.");
   const pipeline = (projectState.pipeline ?? {}) as Record<string, unknown>;
-  const sectionParts = { ...((pipeline.script_section_parts ?? {}) as Record<string, string>) };
+  const sectionParts = { ...((pipeline["script_section_parts"] ?? {}) as Record<string, string>) };
   let usedProvider: { name: string; model: string } | undefined;
   let sectionText = sectionParts[String(data.index)];
 
@@ -429,7 +429,7 @@ Write section ${data.index + 1} of ${outline.length}: "${section.heading}" (purp
   while (contiguousSections < outline.length && sectionParts[String(contiguousSections)]) contiguousSections++;
   const done = contiguousSections >= outline.length;
   const patch: Record<string, unknown> = { script_sections: contiguousSections };
-  if (done) patch.script = "done";
+  if (done) patch["script"] = "done";
   await patchPipeline(context.supabase, data.projectId, patch, context.lockToken);
   if (usedProvider) await logUsage(context.supabase, context.userId, data.projectId, "script_section", usedProvider);
 
@@ -599,7 +599,7 @@ export async function runStoryboardChunkCore({ context, data }: { context: CoreC
     .maybeSingle();
   if (pipelineReadError || !pipelineRow) throw new Error("Could not load the storyboard checkpoint.");
   const pipeline = (pipelineRow.pipeline ?? {}) as Record<string, unknown>;
-  if (data.chunk === 0 && !pipeline.storyboard_started) {
+  if (data.chunk === 0 && !pipeline["storyboard_started"]) {
     const { error: deleteError } = await context.supabase.from("scenes").delete().eq("project_id", data.projectId);
     if (deleteError) throw new Error(`Could not clear the previous storyboard: ${deleteError.message}`);
     await patchPipeline(
@@ -738,11 +738,18 @@ ${part}`,
     if (allError) throw new Error(`Could not load the completed storyboard: ${allError.message}`);
 
     let t = 0;
-    for (let index = 0; index < (all ?? []).length; index++) {
-      const scene = all![index];
+    const sceneList = all ?? [];
+    for (let index = 0; index < sceneList.length; index++) {
+      const scene = sceneList[index];
+      if (!scene) continue;
       const words = (scene.narration ?? "").split(/\s+/).filter(Boolean).length;
       const dur = Math.max(2, Math.round((words / WORDS_PER_SECOND) * 10) / 10);
-      const update: Record<string, number> = {
+      const update: {
+        start_seconds: number;
+        end_seconds: number;
+        duration_seconds: number;
+        scene_number?: number;
+      } = {
         start_seconds: t,
         end_seconds: t + dur,
         duration_seconds: dur,
@@ -1312,7 +1319,7 @@ export async function getResumeStateCore({ context, data }: { context: CoreCtx; 
   if (scriptError) throw new Error(`Could not load script progress: ${scriptError.message}`);
   const pipeline = (project.pipeline ?? {}) as Record<string, any>;
   const total = Array.isArray(script?.outline) ? (script!.outline as unknown[]).length : 0;
-  const parts = pipeline.script_section_parts;
+  const parts = pipeline["script_section_parts"];
   let sectionsDone = 0;
   if (parts && typeof parts === "object" && !Array.isArray(parts)) {
     while (sectionsDone < total && typeof parts[String(sectionsDone)] === "string" && parts[String(sectionsDone)].trim()) {

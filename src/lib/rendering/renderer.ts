@@ -106,8 +106,10 @@ export async function renderSceneChunk({
     motionFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
   }
 
-  // Base scale filter prior to zoompan to ensure sufficient resolution
-  const preScale = `scale=${width * 1.3}:${height * 1.3}:force_original_aspect_ratio=increase,crop=${width * 1.3}:${height * 1.3}`;
+  // Base scale filter prior to zoompan to ensure sufficient resolution (must be even integers)
+  const preW = Math.round((width * 1.3) / 2) * 2;
+  const preH = Math.round((height * 1.3) / 2) * 2;
+  const preScale = `scale=${preW}:${preH}:force_original_aspect_ratio=increase,crop=${preW}:${preH}`;
   let filterChain = `${preScale},${motionFilter}${
     visualPolish ? ",eq=contrast=1.04:saturation=1.06,unsharp=5:5:0.25:3:3:0.0" : ""
   },format=yuv420p`;
