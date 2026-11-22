@@ -6,6 +6,12 @@ import type { OpenRouterVoice } from "@/lib/openrouter-voices";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { fetchWithProviderRetry, openRouterHeaders } from "@/lib/provider-http";
+import {
+  isEdgeTtsVoice,
+  synthesizeEdgeTts,
+  EDGE_TTS_VOICES,
+  type EdgeTtsVoiceId,
+} from "@/lib/edge-tts.server";
 
 const BUCKET = "generated-assets";
 const AUDIO_LIMIT = 50 * 1024 * 1024;
@@ -46,7 +52,7 @@ async function readJsonResponseLimited(response: Response, maxBytes: number): Pr
 export async function generateVoiceover(
   ctx: CoreCtx,
   projectId: string,
-  voice: OpenRouterVoice | (typeof GEMINI_TTS_VOICES)[number],
+  voice: OpenRouterVoice | (typeof GEMINI_TTS_VOICES)[number] | EdgeTtsVoiceId | string,
   requestId: string,
 ) {
   const { data: checkpoint, error: checkpointError } = await ctx.supabase
@@ -59,19 +65,32 @@ export async function generateVoiceover(
   if (checkpointError) throw new Error("Could not check the voiceover generation checkpoint.");
   if (checkpoint?.payload && typeof checkpoint.payload === "object") return;
 
-  const { data: settings, error: settingsError } = await ctx.supabase
-    .from("user_settings")
-    .select("prefs")
-    .eq("user_id", ctx.userId)
-    .maybeSingle();
-  if (settingsError) throw new Error("Could not load your voice model settings.");
-  const config = getMediaConfig(settings?.prefs, "audio");
-  if (
-    (config.provider === "openrouter" && !OPENROUTER_VOICES.includes(voice as OpenRouterVoice)) ||
-    (config.provider === "gemini" &&
-      !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number]))
-  ) {
-    throw new Error("The selected voice is not supported by the configured audio provider.");
+  const isEdgeVoice = isEdgeTtsVoice(voice);
+  let config: ReturnType<typeof getMediaConfig> | null = null;
+
+  if (!isEdgeVoice) {
+    const { data: settings, error: settingsError } = await ctx.supabase
+      .from("user_settings")
+      .select("prefs")
+      .eq("user_id", ctx.userId)
+      .maybeSingle();
+    if (settingsError) throw new Error("Could not load your voice model settings.");
+    try {
+      config = getMediaConfig(settings?.prefs, "audio");
+    } catch {
+      // If no paid audio provider is configured, we can fallback to Edge-TTS!
+      config = null;
+    }
+
+    if (config) {
+      if (
+        (config.provider === "openrouter" && !OPENROUTER_VOICES.includes(voice as OpenRouterVoice)) ||
+        (config.provider === "gemini" &&
+          !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number]))
+      ) {
+        throw new Error("The selected voice is not supported by the configured audio provider.");
+      }
+    }
   }
 
   const minuteLimit = await ctx.supabase.rpc("consume_api_rate_limit", {
@@ -119,7 +138,15 @@ export async function generateVoiceover(
   }
 
   let generatedAudio: { audio: Uint8Array; contentType: "audio/mpeg" | "audio/wav" };
-  if (config.provider === "gemini") {
+  const useEdge = isEdgeVoice || (!config && isEdgeTtsVoice(voice));
+
+  if (useEdge) {
+    const edgeResult = await synthesizeEdgeTts(script, voice);
+    generatedAudio = {
+      audio: edgeResult.bytes,
+      contentType: "audio/mpeg",
+    };
+  } else if (config?.provider === "gemini") {
     let upstream: Response;
     try {
       upstream = await fetchWithProviderRetry(
@@ -172,7 +199,7 @@ export async function generateVoiceover(
       throw new Error("Gemini could not generate the voiceover. Check the model and key access.");
     }
     generatedAudio = extractGeminiAudio(payload, AUDIO_LIMIT, "voiceover");
-  } else {
+  } else if (config) {
     let upstream: Response;
     try {
       upstream = await fetchWithProviderRetry(
@@ -219,6 +246,8 @@ export async function generateVoiceover(
         error instanceof Error ? error.message : "OpenRouter returned invalid audio.",
       );
     }
+  } else {
+    throw new Error("No audio provider configured. Select an Edge-TTS voice or configure audio in Settings.");
   }
 
   const extension = generatedAudio.contentType === "audio/wav" ? "wav" : "mp3";
@@ -252,11 +281,18 @@ export async function generateVoiceover(
     throw new Error("Could not load the existing project voiceover.");
   }
 
+  const providerLabel = useEdge
+    ? "Microsoft Edge Neural TTS (Free)"
+    : config?.provider === "gemini"
+      ? "Google Gemini"
+      : "OpenRouter";
+  const modelLabel = useEdge ? voice : config?.model ?? "edge-neural";
+
   const voiceoverWrite = previousVoiceover
     ? await ctx.supabase
         .from("voiceovers")
         .update({
-          provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
+          provider: providerLabel,
           voice,
           speed: 1,
           status: "COMPLETED",
@@ -270,7 +306,7 @@ export async function generateVoiceover(
         .from("voiceovers")
         .insert({
           project_id: projectId,
-          provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
+          provider: providerLabel,
           voice,
           speed: 1,
           status: "COMPLETED",
@@ -302,7 +338,7 @@ export async function generateVoiceover(
       project_id: projectId,
       stage: "voiceover_generation",
       checkpoint_key: requestId,
-      payload: { audio_url: audioReference, model: config.model, voice },
+      payload: { audio_url: audioReference, model: modelLabel, voice },
       updated_at: new Date().toISOString(),
     },
     { onConflict: "project_id,stage,checkpoint_key" },
@@ -315,8 +351,8 @@ export async function generateVoiceover(
     user_id: ctx.userId,
     project_id: projectId,
     kind: "voiceover_generation",
-    provider: config.provider === "gemini" ? "Google Gemini" : "OpenRouter",
-    model: config.model,
+    provider: providerLabel,
+    model: modelLabel,
     success: true,
   });
   if (usageError) console.error("[voiceover] Could not record generation usage.");
