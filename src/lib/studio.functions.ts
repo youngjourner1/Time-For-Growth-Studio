@@ -579,6 +579,96 @@ export const createChannel = createServerFn({ method: "POST" })
     return row!;
   });
 
+export const deleteChannel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const { count, error: countErr } = await context.supabase
+      .from("projects")
+      .select("id", { count: "exact", head: true })
+      .eq("channel_id", data.id);
+    fail("Could not check channel usage", countErr);
+    if (count && count > 0) {
+      throw new Error(`Cannot delete this channel because it is used by ${count} project(s).`);
+    }
+    const { error } = await context.supabase
+      .from("channels")
+      .delete()
+      .eq("id", data.id)
+      .eq("user_id", context.userId);
+    fail("Could not delete the channel", error);
+    return { ok: true };
+  });
+
+export const setDefaultChannel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    await context.supabase
+      .from("channels")
+      .update({ is_default: false })
+      .eq("user_id", context.userId);
+
+    const { error } = await context.supabase
+      .from("channels")
+      .update({ is_default: true, updated_at: new Date().toISOString() })
+      .eq("id", data.id)
+      .eq("user_id", context.userId);
+    fail("Could not set default channel", error);
+    return { ok: true };
+  });
+
+export const importYouTubeChannel = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        youtubeUrl: z.string().min(1),
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const { learnFromYouTubeChannel } = await import("@/lib/youtube-channel-learn.server");
+    const { data: newChannel, error } = await context.supabase
+      .from("channels")
+      .insert({
+        user_id: context.userId,
+        name: "Importing...",
+        niche: "Analyzing niche...",
+      })
+      .select()
+      .single();
+    fail("Could not create channel container", error);
+
+    try {
+      const result = await learnFromYouTubeChannel({
+        data: {
+          channelDbId: newChannel!.id,
+          youtubeUrl: data.youtubeUrl,
+        },
+      });
+
+      await context.supabase
+        .from("channels")
+        .update({
+          name: result.channelName,
+          niche: result.learnedDna.niche,
+        })
+        .eq("id", newChannel!.id);
+
+      return {
+        ok: true,
+        channelId: newChannel!.id,
+        channelName: result.channelName,
+        niche: result.learnedDna.niche,
+        subscribers: result.subscriberCount,
+      };
+    } catch (err: any) {
+      await context.supabase.from("channels").delete().eq("id", newChannel!.id);
+      throw err;
+    }
+  });
+
 export const createStarterWorkspace = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {

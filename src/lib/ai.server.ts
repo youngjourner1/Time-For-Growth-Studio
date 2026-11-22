@@ -112,6 +112,70 @@ export function createProviderFromConfig(config: CustomAiKeyConfig): Provider {
   }
 }
 
+export const PROVIDER_COMPATIBLE_MODELS: Record<string, string[]> = {
+  groq: [
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "deepseek-r1-distill-llama-70b",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it",
+  ],
+  gemini: [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+  ],
+  openrouter: [
+    "openrouter/free",
+    "google/gemma-3-27b-it",
+    "meta-llama/llama-3.3-70b-instruct",
+    "deepseek/deepseek-chat",
+    "openai/gpt-4o-mini",
+    "anthropic/claude-3.5-sonnet",
+    "mistralai/mistral-large-2411",
+  ],
+  openai: [
+    "gpt-4o-mini",
+    "gpt-4o",
+    "o3-mini",
+    "gpt-3.5-turbo",
+  ],
+  deepseek: [
+    "deepseek-chat",
+    "deepseek-reasoner",
+  ],
+  mistral: [
+    "mistral-small-latest",
+    "mistral-large-latest",
+    "codestral-latest",
+  ],
+};
+
+export function createAllProvidersFromConfig(config: CustomAiKeyConfig): Provider[] {
+  const primary = createProviderFromConfig(config);
+  const provider = config.provider;
+  const compatibleModels = PROVIDER_COMPATIBLE_MODELS[provider] ?? [];
+  const providersList: Provider[] = [primary];
+  const seenModels = new Set<string>([primary.model.toLowerCase()]);
+
+  for (const m of compatibleModels) {
+    if (!seenModels.has(m.toLowerCase())) {
+      seenModels.add(m.toLowerCase());
+      const secondaryConfig: CustomAiKeyConfig = {
+        ...config,
+        model: m,
+      };
+      providersList.push(createProviderFromConfig(secondaryConfig));
+    }
+  }
+
+  return providersList;
+}
+
 export async function loadUserCustomProviders(supabase: any, userId: string): Promise<Provider[]> {
   const { data, error } = await supabase
     .from("user_settings")
@@ -123,7 +187,7 @@ export async function loadUserCustomProviders(supabase: any, userId: string): Pr
   const keys: CustomAiKeyConfig[] = (data?.prefs as any)?.custom_ai_keys ?? [];
   return keys
     .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
-    .map(createProviderFromConfig);
+    .flatMap(createAllProvidersFromConfig);
 }
 
 const DEFAULT_OPENROUTER_MODELS = [DEFAULT_OPENROUTER_MODEL];
@@ -163,40 +227,59 @@ export function providers(customProviders: Provider[] = []): Provider[] {
   const openaiKeys = rotated(collectKeys("Openai", "OPENAI_API_KEY"));
 
   appendCustom("groq");
+  const groqModels = [
+    ...new Set([
+      normalizeGroqModel(process.env["GROQ_MODEL"]),
+      ...(PROVIDER_COMPATIBLE_MODELS["groq"] ?? []),
+    ]),
+  ];
   for (const key of groqKeys) {
-    list.push({
-      name: "Groq",
-      url: "https://api.groq.com/openai/v1/chat/completions",
-      model: normalizeGroqModel(process.env["GROQ_MODEL"]),
-      kind: "groq",
-      key,
-      jsonMode: true,
-    });
+    for (const model of groqModels) {
+      list.push({
+        name: `Groq (${model})`,
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        model,
+        kind: "groq",
+        key,
+        jsonMode: true,
+      });
+    }
   }
+
   appendCustom("gemini");
+  const geminiModels = [
+    ...new Set([
+      normalizeGeminiModel(process.env["GEMINI_MODEL"]),
+      ...(PROVIDER_COMPATIBLE_MODELS["gemini"] ?? []),
+    ]),
+  ];
   for (const key of geminiKeys) {
-    list.push({
-      name: "Google Gemini (free tier if available)",
-      url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      model: normalizeGeminiModel(process.env["GEMINI_MODEL"]),
-      kind: "gemini",
-      key,
-      jsonMode: true,
-    });
+    for (const model of geminiModels) {
+      list.push({
+        name: `Google Gemini (${model})`,
+        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model,
+        kind: "gemini",
+        key,
+        jsonMode: true,
+      });
+    }
   }
+
   appendCustom("openrouter");
   const openRouterModels = [
-    ...new Set(
-      (process.env["OPENROUTER_MODELS"] || DEFAULT_OPENROUTER_MODELS.join(","))
+    ...new Set([
+      ...(process.env["OPENROUTER_MODELS"] || DEFAULT_OPENROUTER_MODELS.join(","))
         .split(",")
         .map(normalizeOpenRouterModel)
         .filter(Boolean),
-    ),
+      ...(PROVIDER_COMPATIBLE_MODELS["openrouter"] ?? []),
+    ]),
   ];
   for (const key of openrouterKeys) {
     for (const model of openRouterModels) {
       list.push({
-        name: "OpenRouter model",
+        name: `OpenRouter (${model})`,
         url: "https://openrouter.ai/api/v1/chat/completions",
         model,
         kind: "openrouter",
@@ -230,15 +313,23 @@ export function providers(customProviders: Provider[] = []): Provider[] {
     process.env["AI_ALLOW_PAID_FALLBACK"] === "true" &&
     process.env["AI_DISABLE_PAID_FALLBACK"] !== "true"
   ) {
+    const openaiModels = [
+      ...new Set([
+        process.env["OPENAI_MODEL"] || "gpt-4o-mini",
+        ...(PROVIDER_COMPATIBLE_MODELS["openai"] ?? []),
+      ]),
+    ];
     for (const key of openaiKeys) {
-      list.push({
-        name: "OpenAI (paid fallback enabled)",
-        url: "https://api.openai.com/v1/chat/completions",
-        model: process.env["OPENAI_MODEL"] || "gpt-4o-mini",
-        kind: "openai",
-        key,
-        jsonMode: true,
-      });
+      for (const model of openaiModels) {
+        list.push({
+          name: `OpenAI (${model})`,
+          url: "https://api.openai.com/v1/chat/completions",
+          model,
+          kind: "openai",
+          key,
+          jsonMode: true,
+        });
+      }
     }
   }
 

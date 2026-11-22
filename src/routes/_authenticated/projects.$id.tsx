@@ -10,9 +10,18 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  Wrench,
+  AlertCircle,
+  CheckCircle2,
 } from "lucide-react";
 import { getProjectBundle, updateMetadata, updateScript } from "@/lib/studio.functions";
-import { buildCaptions, runMetadata, runQualityControl, runShorts } from "@/lib/pipeline.functions";
+import {
+  autoRepairProject,
+  buildCaptions,
+  runMetadata,
+  runQualityControl,
+  runShorts,
+} from "@/lib/pipeline.functions";
 import { isIncomplete } from "@/lib/pipeline-runner";
 import { ContinueButton } from "@/components/ContinueButton";
 import { supabase } from "@/integrations/supabase/client";
@@ -442,6 +451,28 @@ function Workspace() {
   const regenCaps = useServerFn(buildCaptions);
   const regenShorts = useServerFn(runShorts);
   const finalQc = useServerFn(runQualityControl);
+  const runAutoRepair = useServerFn(autoRepairProject);
+
+  const [isRepairing, setIsRepairing] = useState(false);
+  const [repairReport, setRepairReport] = useState<{
+    success: boolean;
+    fixedIssues: string[];
+    message: string;
+  } | null>(null);
+
+  const handleAutoRepair = async () => {
+    setIsRepairing(true);
+    setError("");
+    try {
+      const res = await runAutoRepair({ data: { projectId: id } });
+      setRepairReport(res);
+      await qc.invalidateQueries({ queryKey: ["project", id] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Auto-repair could not be completed.");
+    } finally {
+      setIsRepairing(false);
+    }
+  };
 
   const {
     data,
@@ -525,19 +556,100 @@ function Workspace() {
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="font-display text-3xl leading-tight tracking-tight">{project.title}</h1>
-        {isShort && (
-          <span className="rounded bg-primary/15 text-primary text-xs font-mono px-2 py-0.5 uppercase tracking-wider font-semibold">
-            ⚡ Standalone Short Pipeline
-          </span>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="font-display text-3xl leading-tight tracking-tight">{project.title}</h1>
+            {isShort && (
+              <span className="rounded bg-primary/15 text-primary text-xs font-mono px-2 py-0.5 uppercase tracking-wider font-semibold">
+                ⚡ Standalone Short Pipeline
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {isShort ? "60s Vertical (9:16)" : `${project.duration_minutes} min`} ·{" "}
+            {project.content_pillar ?? "no pillar"} · {scenes.length} scenes · {script?.word_count ?? 0}{" "}
+            words
+          </p>
+        </div>
+
+        {/* Universal Fix Button */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAutoRepair}
+            disabled={isRepairing}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-accent disabled:opacity-50 transition-colors shadow-sm"
+            title="Auto-repair and reconcile all database records, scene timings, script drafts, and pipeline locks"
+          >
+            {isRepairing ? (
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+            ) : (
+              <Wrench className="h-4 w-4 text-primary" />
+            )}
+            <span>{isRepairing ? "Fixing Project..." : "Fix Project"}</span>
+          </button>
+        </div>
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        {isShort ? "60s Vertical (9:16)" : `${project.duration_minutes} min`} ·{" "}
-        {project.content_pillar ?? "no pillar"} · {scenes.length} scenes · {script?.word_count ?? 0}{" "}
-        words
-      </p>
+
+      {/* Auto-Repair Report Banner */}
+      {repairReport && (
+        <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>Project Auto-Repaired Successfully</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRepairReport(null)}
+              className="text-xs text-muted-foreground hover:text-foreground"
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
+            {repairReport.fixedIssues.map((issue, idx) => (
+              <li key={idx} className="text-foreground/90 font-medium">
+                {issue}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Production Issue or State Mismatch Banner */}
+      {(project.bg_status === "failed" ||
+        project.bg_error ||
+        error ||
+        (pipeline["qc"] === "NEEDS_ATTENTION" && isIncomplete(pipeline))) && (
+        <div className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 font-semibold text-xs text-destructive">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>Production Issue or State Mismatch Detected</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {project.bg_error || error || "A production step encountered an error or is out of sync."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAutoRepair}
+              disabled={isRepairing}
+              className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-3.5 py-1.5 text-xs font-bold text-destructive-foreground hover:bg-destructive/90 shadow transition-all"
+            >
+              {isRepairing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Wrench className="h-3.5 w-3.5" />
+              )}
+              <span>{isRepairing ? "Fixing Everything..." : "Fix Everything"}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="mt-5 flex flex-wrap gap-2">
         {TABS.map((t) => (
@@ -584,11 +696,25 @@ function Workspace() {
                 </li>
               ))}
             </ul>
-            {(isIncomplete(pipeline) || pipeline["qc"] === "NEEDS_ATTENTION") && (
-              <div className="mt-4">
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {(isIncomplete(pipeline) || pipeline["qc"] === "NEEDS_ATTENTION") && (
                 <ContinueButton projectId={project.id} showSteps />
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                onClick={handleAutoRepair}
+                disabled={isRepairing}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50 transition-colors"
+                title="Diagnose and repair any pipeline errors, missing script sections, or scene timing mismatches"
+              >
+                {isRepairing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                ) : (
+                  <Wrench className="h-3.5 w-3.5 text-primary" />
+                )}
+                <span>Fix & Reconcile</span>
+              </button>
+            </div>
           </Card>
 
           {research && (
