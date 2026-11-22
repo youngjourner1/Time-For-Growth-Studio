@@ -547,6 +547,17 @@ function ChannelCard({
   const ytSubs = channel.dna?.youtube_subscriber_count;
   const ytLearnedAt = channel.dna?.youtube_learned_at;
 
+  const toText = (val: any): string => {
+    if (typeof val === "string") return val;
+    if (!val) return "";
+    if (typeof val === "object") {
+      if ("summary" in val && typeof val.summary === "string") return val.summary;
+      if ("description" in val && typeof val.description === "string") return val.description;
+      return JSON.stringify(val);
+    }
+    return String(val);
+  };
+
   return (
     <section className="rounded-xl border border-border bg-card p-6 shadow-sm">
       {/* Card Header */}
@@ -717,7 +728,7 @@ function ChannelCard({
             <div>
               <label className="text-xs font-medium text-foreground">Target Audience</label>
               <input
-                value={dnaObj["target_audience"] ?? ""}
+                value={toText(dnaObj["target_audience"])}
                 onChange={(e) => updateDnaField("target_audience", e.target.value)}
                 placeholder="e.g. Young professionals age 22-35 looking to build passive income"
                 className="mt-1 w-full rounded-md border border-border bg-background p-2 text-xs"
@@ -744,7 +755,7 @@ function ChannelCard({
             <div>
               <label className="text-xs font-medium text-foreground">Storytelling Style</label>
               <textarea
-                value={dnaObj["storytelling_style"] ?? ""}
+                value={toText(dnaObj["storytelling_style"])}
                 onChange={(e) => updateDnaField("storytelling_style", e.target.value)}
                 rows={3}
                 placeholder="e.g. Starts with an unexpected paradox or mistake, delivers 3 actionable frameworks, ends with a reflective challenge."
@@ -815,32 +826,48 @@ function ChipListEditor({
   placeholder,
 }: {
   label: string;
-  items: string[];
-  onChange: (items: string[]) => void;
+  items: any[];
+  onChange: (items: any[]) => void;
   placeholder: string;
 }) {
   const [inputVal, setInputVal] = useState("");
 
+  const formatItem = (item: any): string => {
+    if (typeof item === "string") return item;
+    if (item && typeof item === "object") {
+      if ("name" in item && typeof item.name === "string") {
+        const topics = Array.isArray(item.topics) ? ` (${item.topics.join(", ")})` : "";
+        return `${item.name}${topics}`;
+      }
+      return JSON.stringify(item);
+    }
+    return String(item ?? "");
+  };
+
+  const safeList = Array.isArray(items) ? items : [];
+
   const handleAdd = () => {
     if (!inputVal.trim()) return;
-    onChange([...items, inputVal.trim()]);
+    const currentList = safeList.map(formatItem);
+    onChange([...currentList, inputVal.trim()]);
     setInputVal("");
   };
 
   const handleRemove = (idx: number) => {
-    onChange(items.filter((_, i) => i !== idx));
+    const currentList = safeList.map(formatItem);
+    onChange(currentList.filter((_, i) => i !== idx));
   };
 
   return (
     <div>
       <label className="text-xs font-medium text-foreground">{label}</label>
       <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {items.map((item, idx) => (
+        {safeList.map((item, idx) => (
           <span
             key={idx}
             className="flex items-center gap-1 rounded-md border border-border bg-muted/60 px-2 py-0.5 text-xs"
           >
-            <span>{item}</span>
+            <span>{formatItem(item)}</span>
             <button
               type="button"
               onClick={() => handleRemove(idx)}
