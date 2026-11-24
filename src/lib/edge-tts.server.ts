@@ -8,28 +8,14 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import {
+  EDGE_TTS_VOICES,
+  type EdgeTtsVoiceId,
+  isEdgeTtsVoice,
+  resolveEdgeVoiceName,
+} from "@/lib/edge-tts-voices";
 
-export const EDGE_TTS_VOICES = [
-  { id: "edge-en-US-ChristopherNeural", name: "Christopher (Documentary Narrator - US)", voice: "en-US-ChristopherNeural" },
-  { id: "edge-en-US-GuyNeural", name: "Guy (Conversational Male - US)", voice: "en-US-GuyNeural" },
-  { id: "edge-en-US-EricNeural", name: "Eric (Energetic & Clear - US)", voice: "en-US-EricNeural" },
-  { id: "edge-en-GB-RyanNeural", name: "Ryan (Refined British Storyteller)", voice: "en-GB-RyanNeural" },
-  { id: "edge-en-US-JennyNeural", name: "Jenny (Warm & Natural Female - US)", voice: "en-US-JennyNeural" },
-  { id: "edge-en-US-AriaNeural", name: "Aria (Expressive Female - US)", voice: "en-US-AriaNeural" },
-  { id: "edge-en-GB-SoniaNeural", name: "Sonia (Professional British Female)", voice: "en-GB-SoniaNeural" },
-  { id: "edge-en-AU-WilliamNeural", name: "William (Australian Male)", voice: "en-AU-WilliamNeural" },
-] as const;
-
-export type EdgeTtsVoiceId = (typeof EDGE_TTS_VOICES)[number]["id"];
-
-export function isEdgeTtsVoice(voice: string): boolean {
-  return voice.startsWith("edge-") || EDGE_TTS_VOICES.some((v) => v.voice === voice);
-}
-
-export function resolveEdgeVoiceName(voiceId: string): string {
-  const match = EDGE_TTS_VOICES.find((v) => v.id === voiceId || v.voice === voiceId);
-  return match ? match.voice : "en-US-ChristopherNeural";
-}
+export { EDGE_TTS_VOICES, type EdgeTtsVoiceId, isEdgeTtsVoice, resolveEdgeVoiceName };
 
 /**
  * Synthesizes text into MP3 audio bytes using Edge-TTS.

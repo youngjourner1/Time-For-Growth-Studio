@@ -32,6 +32,17 @@ function savedKeyFor(
   return apiKey;
 }
 
+const PREFERRED_MODELS: Record<MediaProvider, Record<MediaKind, string>> = {
+  gemini: {
+    image: "imagen-3.0-generate-002",
+    audio: "gemini-2.5-flash-preview-tts",
+  },
+  openrouter: {
+    image: "black-forest-labs/flux-schnell",
+    audio: "openai/whisper-1",
+  },
+};
+
 export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfig {
   if (!isRecord(prefsValue)) {
     throw new Error(`Configure an image or voice model in Settings first.`);
@@ -44,20 +55,76 @@ export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfi
     providerValue === "gemini" || providerValue === "openrouter" ? providerValue : "openrouter";
   const keyIdValue = prefsValue[`${kind}_key_id`] ?? prefsValue[oldKeyIdField];
   const modelValue = prefsValue[`${kind}_model`] ?? prefsValue[oldModelField];
+
+  // 1. If explicit key and model are both configured, use them directly
   if (
-    typeof keyIdValue !== "string" ||
-    !keyIdValue.trim() ||
-    typeof modelValue !== "string" ||
-    !modelValue.trim()
+    typeof keyIdValue === "string" &&
+    keyIdValue.trim() &&
+    typeof modelValue === "string" &&
+    modelValue.trim()
   ) {
-    throw new Error(`Choose a ${provider} key and ${kind} model in Settings first.`);
+    return {
+      provider,
+      model: modelValue.trim(),
+      apiKey: savedKeyFor(prefsValue, provider, keyIdValue),
+    };
   }
 
-  return {
-    provider,
-    model: modelValue.trim(),
-    apiKey: savedKeyFor(prefsValue, provider, keyIdValue),
-  };
+  // 2. Automatic compatible model & key resolution
+  const keys = Array.isArray(prefsValue["custom_ai_keys"]) ? prefsValue["custom_ai_keys"] : [];
+  const findEnabledKey = (prov: MediaProvider) =>
+    keys.find(
+      (item): item is Record<string, unknown> =>
+        isRecord(item) &&
+        item["provider"] === prov &&
+        item["enabled"] !== false &&
+        typeof item["apiKey"] === "string" &&
+        Boolean(item["apiKey"].trim()),
+    );
+
+  const activeKey =
+    findEnabledKey(provider) ??
+    findEnabledKey(provider === "gemini" ? "openrouter" : "gemini");
+
+  if (activeKey) {
+    const resolvedProvider = activeKey["provider"] as MediaProvider;
+    const resolvedModel =
+      typeof modelValue === "string" && modelValue.trim()
+        ? modelValue.trim()
+        : PREFERRED_MODELS[resolvedProvider][kind];
+    return {
+      provider: resolvedProvider,
+      model: resolvedModel,
+      apiKey: String(activeKey["apiKey"]),
+    };
+  }
+
+  // 3. Fallback to server environment keys if available
+  const serverGemini = process.env["GEMINI_API_KEY"]?.trim();
+  if (serverGemini) {
+    return {
+      provider: "gemini",
+      model:
+        typeof modelValue === "string" && modelValue.trim()
+          ? modelValue.trim()
+          : PREFERRED_MODELS.gemini[kind],
+      apiKey: serverGemini,
+    };
+  }
+
+  const serverOpenRouter = process.env["OPENROUTER_API_KEY"]?.trim();
+  if (serverOpenRouter) {
+    return {
+      provider: "openrouter",
+      model:
+        typeof modelValue === "string" && modelValue.trim()
+          ? modelValue.trim()
+          : PREFERRED_MODELS.openrouter[kind],
+      apiKey: serverOpenRouter,
+    };
+  }
+
+  throw new Error(`Choose a ${provider} key and ${kind} model in Settings first.`);
 }
 
 export function getOpenRouterMediaConfig(prefs: unknown, kind: MediaKind): Omit<MediaConfig, "provider"> {

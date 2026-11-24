@@ -16,6 +16,7 @@ import { advanceStandaloneShortOnce } from "./standalone-shorts.server";
 import { generateVoiceover } from "./voiceover.server";
 import { OPENROUTER_VOICES } from "./openrouter-voices";
 import { GEMINI_TTS_VOICES } from "./gemini-models";
+import { isEdgeTtsVoice } from "./edge-tts.server";
 
 const LOCK_SECONDS = 150;
 const HEARTBEAT_MS = 25_000;
@@ -82,10 +83,12 @@ async function advanceOnce(
     const task = backgroundTask as Record<string, unknown>;
     const voice = task["voice"];
     const requestId = task["requestId"];
+    const isEdge = typeof voice === "string" && isEdgeTtsVoice(voice);
     if (
       typeof voice !== "string" ||
       (!OPENROUTER_VOICES.includes(voice as (typeof OPENROUTER_VOICES)[number]) &&
-        !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number])) ||
+        !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number]) &&
+        !isEdge) ||
       typeof requestId !== "string" ||
       !requestId
     ) {
@@ -94,7 +97,7 @@ async function advanceOnce(
     await generateVoiceover(
       ctx,
       projectId,
-      voice as (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number],
+      voice,
       requestId,
     );
     await setPipelineKey(ctx, projectId, "background_task", undefined, lockToken);

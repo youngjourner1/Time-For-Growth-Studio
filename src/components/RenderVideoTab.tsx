@@ -22,6 +22,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.functions";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
+import { EDGE_TTS_VOICES, type EdgeTtsVoiceId } from "@/lib/edge-tts-voices";
 import { getAiProviderStatus, getProjectBundle } from "@/lib/studio.functions";
 
 type Scene = {
@@ -34,7 +35,10 @@ type Scene = {
   image_prompt?: string | null;
 };
 
-type VoiceChoice = (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number];
+type VoiceChoice =
+  | (typeof OPENROUTER_VOICES)[number]
+  | (typeof GEMINI_TTS_VOICES)[number]
+  | EdgeTtsVoiceId;
 
 type RenderJob = {
   id: string;
@@ -100,7 +104,7 @@ export function RenderVideoTab({
   const [voiceoverFile, setVoiceoverFile] = useState<File | null>(null);
   const [voiceoverUrl, setVoiceoverUrl] = useState<string | null>(null);
   const [voiceoverDuration, setVoiceoverDuration] = useState<number | null>(null);
-  const [voiceChoice, setVoiceChoice] = useState<VoiceChoice>("alloy");
+  const [voiceChoice, setVoiceChoice] = useState<VoiceChoice>("edge-en-US-ChristopherNeural");
   const [isQueueingVoiceover, setIsQueueingVoiceover] = useState(false);
   const [isGeneratingVoiceover, setIsGeneratingVoiceover] = useState(false);
   const [voiceoverJobMessage, setVoiceoverJobMessage] = useState("");
@@ -197,10 +201,10 @@ export function RenderVideoTab({
   }, [initialVoiceover?.audio_url, projectId]);
 
   useEffect(() => {
-    setVoiceChoice(
-      availableVoices.find((voice) => voice === initialVoiceover?.voice) ?? availableVoices[0]!,
-    );
-  }, [initialVoiceover?.voice, availableVoices]);
+    if (initialVoiceover?.voice) {
+      setVoiceChoice(initialVoiceover.voice as VoiceChoice);
+    }
+  }, [initialVoiceover?.voice]);
 
   useEffect(() => {
     let cancelled = false;
@@ -810,18 +814,24 @@ export function RenderVideoTab({
               <span className="text-xs font-medium text-muted-foreground">Preset voice</span>
               <select
                 value={voiceChoice}
-                onChange={(event) => {
-                  const voice = availableVoices.find((option) => option === event.target.value);
-                  if (voice) setVoiceChoice(voice);
-                }}
+                onChange={(event) => setVoiceChoice(event.target.value as VoiceChoice)}
                 disabled={isGeneratingVoiceover || isQueueingVoiceover}
                 className="rounded-md border border-border bg-card p-2 text-xs"
               >
-                {availableVoices.map((voice) => (
-                  <option key={voice} value={voice}>
-                    {voice}
-                  </option>
-                ))}
+                <optgroup label="Edge-TTS (100% Free Neural Voices)">
+                  {EDGE_TTS_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label={`Cloud API Voices (${voiceProvider.toUpperCase()})`}>
+                  {availableVoices.map((voice) => (
+                    <option key={voice} value={voice}>
+                      {voice}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </label>
             <button

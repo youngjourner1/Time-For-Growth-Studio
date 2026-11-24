@@ -390,7 +390,11 @@ Write section ${data.index + 1} of ${outline.length}: "${section.heading}" (purp
         " / ",
       )}). About ${target} words. ${
         data.index === 0
-          ? "Open with a hook that earns the next 30 seconds. Do not greet the viewer with a generic intro."
+          ? `CRITICAL YOUTUBE RETENTION HOOK (First 15 seconds):
+- Confirm the click the title promised in sentence 1.
+- Use one of the 21 proven YouTube Hook Formulas: The Statistic (unexpected number + consequence), The Mistake (name the error viewer makes right now), Someone Else's Result (named person + timeframe + outcome), Contrarian Flip (state accepted advice, then reject it with proof), or The Paradox (two true things that sound impossible together).
+- Never greet the viewer, never say 'Welcome back' or 'In this video', never introduce yourself.
+- Raise a high-stakes open loop that viewers must watch the video to close.`
           : `Continue naturally from this ending of the previous section: "...${previousTail}". Do not repeat it or re-introduce the topic.`
       } ${
         data.index === outline.length - 1
@@ -971,6 +975,7 @@ ${script.slice(0, 22000)}
 
 Requirements for each short:
 - Vertical 9:16, target 35-55 seconds, with a complete beginning, middle, payoff and natural CTA.
+- Hook must fire in the first 2 seconds using YouTube retention hook formulas (The Statistic, The Mistake, The Paradox, or Someone Else's Result). Never waste the first second on greeting, channel intros, or filler.
 - Distinct angle from the other two shorts: for example, a surprising insight, a practical action, and an emotional/contrarian angle. Do not repeat the same idea or hook.
 - Script is voiceover-ready, natural, no scene labels embedded in narration, and approximately 80-135 spoken words.
 - Produce 4-7 scenes. Each scene narration must exactly match a contiguous part of that short's script, and all scene narration together must cover the full short script without omissions.

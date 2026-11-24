@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   Check,
   Copy,
@@ -13,6 +13,7 @@ import {
   Wrench,
   AlertCircle,
   CheckCircle2,
+  Sparkles,
 } from "lucide-react";
 import { getProjectBundle, updateMetadata, updateScript } from "@/lib/studio.functions";
 import {
@@ -531,6 +532,49 @@ function Workspace() {
   const generateSceneImage = (sceneId: string) => generateImageAsset("scene", sceneId);
   const generateThumbnail = () => generateImageAsset("thumbnail");
 
+  const [batchImageProgress, setBatchImageProgress] = useState<{
+    current: number;
+    total: number;
+    active: boolean;
+    errorCount: number;
+  } | null>(null);
+  const cancelBatchRef = useRef(false);
+
+  const handleGenerateAllSceneImages = async (
+    scenesToGenerate: { id: string; scene_number: number; image_url?: string | null }[],
+    forceAll = false,
+  ) => {
+    const targets = forceAll
+      ? scenesToGenerate
+      : scenesToGenerate.filter((s) => !s.image_url);
+
+    if (targets.length === 0) return;
+
+    cancelBatchRef.current = false;
+    setBatchImageProgress({ current: 0, total: targets.length, active: true, errorCount: 0 });
+    setError("");
+
+    let errors = 0;
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelBatchRef.current) break;
+      const s = targets[i]!;
+      setBatchImageProgress({ current: i + 1, total: targets.length, active: true, errorCount: errors });
+      try {
+        await generateSceneImage(s.id);
+        await qc.invalidateQueries({ queryKey: ["project", id] });
+      } catch (err) {
+        console.error(`Failed to generate image for scene ${s.scene_number}:`, err);
+        errors++;
+      }
+    }
+
+    setBatchImageProgress(null);
+    await qc.invalidateQueries({ queryKey: ["project", id] });
+    if (errors > 0) {
+      setError(`Batch generation finished with ${errors} issue(s). Click individual scenes to retry.`);
+    }
+  };
+
   if (isLoading)
     return (
       <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -791,9 +835,72 @@ function Workspace() {
       )}
 
       {tab === "Storyboard" && (
-        <div className="mt-6 grid gap-3">
-          {scenes.length === 0 && <p className="text-sm text-muted-foreground">No scenes yet.</p>}
-          {scenes.map((s) => (
+        <div className="mt-6 grid gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-lg tracking-tight">STORYBOARD SCENES</h3>
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-foreground">
+                  {scenes.filter((s) => Boolean(s.image_url)).length} / {scenes.length} Images Ready
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Generate visual scene images for every beat. Uses your preferred compatible image model automatically.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {batchImageProgress?.active ? (
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 rounded-md bg-primary/10 px-3 py-2 text-xs font-semibold text-primary">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>
+                      Generating Scene {batchImageProgress.current} of {batchImageProgress.total}...
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelBatchRef.current = true;
+                    }}
+                    className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive hover:bg-destructive/20"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {scenes.some((s) => !s.image_url) ? (
+                    <button
+                      type="button"
+                      disabled={scenes.length === 0}
+                      onClick={() => handleGenerateAllSceneImages(scenes, false)}
+                      className="flex items-center gap-2 rounded-md bg-foreground px-4 py-2 text-xs font-semibold text-background hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>
+                        Generate All Scene Images ({scenes.filter((s) => !s.image_url).length} missing)
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={scenes.length === 0}
+                      onClick={() => handleGenerateAllSceneImages(scenes, true)}
+                      className="flex items-center gap-2 rounded-md border border-border bg-card px-4 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-4 w-4" />
+                      <span>Regenerate All Scene Images</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-3">
+            {scenes.length === 0 && <p className="text-sm text-muted-foreground">No scenes yet.</p>}
+            {scenes.map((s) => (
             <article key={s.id} className="rounded-xl border border-border bg-card p-4">
               <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
                 Scene {String(s.scene_number).padStart(3, "0")} · {Number(s.duration_seconds)}s ·{" "}
@@ -828,6 +935,7 @@ function Workspace() {
               </div>
             </article>
           ))}
+          </div>
         </div>
       )}
 

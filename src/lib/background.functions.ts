@@ -4,12 +4,13 @@ import type { Json } from "@/integrations/supabase/types";
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { isEdgeTtsVoice, EDGE_TTS_VOICES } from "@/lib/edge-tts.server";
 import { z } from "zod";
 
 const Input = z.object({ projectId: z.string().uuid() });
 const VoiceoverInput = z.object({
   projectId: z.string().uuid(),
-  voice: z.enum([...OPENROUTER_VOICES, ...GEMINI_TTS_VOICES]),
+  voice: z.string().min(1),
 });
 
 export const startBackgroundVoiceover = createServerFn({ method: "POST" })
@@ -38,17 +39,20 @@ export const startBackgroundVoiceover = createServerFn({ method: "POST" })
       );
     }
 
-    const prefs = settings?.prefs;
-    if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
-      throw new Error("Choose an audio provider key and model in Settings first.");
-    }
-    const audioConfig = getMediaConfig(prefs, "audio");
-    const supportedVoice =
-      audioConfig.provider === "gemini"
-        ? GEMINI_TTS_VOICES.includes(data.voice as (typeof GEMINI_TTS_VOICES)[number])
-        : OPENROUTER_VOICES.includes(data.voice as (typeof OPENROUTER_VOICES)[number]);
-    if (!supportedVoice) {
-      throw new Error(`Choose a ${audioConfig.provider} preset voice in the Render tab.`);
+    const isEdge = isEdgeTtsVoice(data.voice);
+    if (!isEdge) {
+      const prefs = settings?.prefs;
+      if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
+        throw new Error("Choose an audio provider key and model in Settings first.");
+      }
+      const audioConfig = getMediaConfig(prefs, "audio");
+      const supportedVoice =
+        audioConfig.provider === "gemini"
+          ? GEMINI_TTS_VOICES.includes(data.voice as (typeof GEMINI_TTS_VOICES)[number])
+          : OPENROUTER_VOICES.includes(data.voice as (typeof OPENROUTER_VOICES)[number]);
+      if (!supportedVoice) {
+        throw new Error(`Choose a ${audioConfig.provider} preset voice in the Render tab.`);
+      }
     }
 
     const backgroundTask = {
