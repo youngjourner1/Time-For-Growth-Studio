@@ -9,7 +9,8 @@ import type { Database } from "@/integrations/supabase/types";
 import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/rendering/importer";
 import { createMotionGraphicMap } from "@/lib/rendering/motion-graphics";
 import { createAndRunRenderJob, getJobState, listRecentJobs } from "@/lib/rendering/worker";
-import type { AspectRatio } from "@/lib/rendering/timeline";
+import type { AspectRatio, VisualFinish } from "@/lib/rendering/timeline";
+import { inferRenderFinish } from "@/lib/visual-styles";
 import { callJson } from "@/lib/ai.server";
 
 const MotionGraphicsSchema = {
@@ -154,9 +155,12 @@ export const Route = createFileRoute("/api/render-video")({
 
         const aspectRatio = (formData.get("aspectRatio") as AspectRatio) || "16:9";
         const burnCaptions = formData.get("burnCaptions") !== "false";
+        const kineticCaptions = formData.get("kineticCaptions") !== "false";
         const qualityPreset = (formData.get("qualityPreset") as string) || "fast";
         const audioPolish = formData.get("audioPolish") === "true";
         const visualPolish = formData.get("visualPolish") === "true";
+        const autoSfx = formData.get("autoSfx") === "true";
+        const visualFinishRaw = formData.get("visualFinish") as string | null;
         const aiMotionGraphics = formData.get("aiMotionGraphics") === "true";
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -407,6 +411,7 @@ export const Route = createFileRoute("/api/render-video")({
             id: project.id,
             title: project.title ?? "Untitled",
             duration_minutes: project.duration_minutes,
+            visual_style: project.visual_style,
             pipeline: project.pipeline as any,
           },
           script: scriptRes.data ? { body: scriptRes.data.body } : undefined,
@@ -421,6 +426,17 @@ export const Route = createFileRoute("/api/render-video")({
           captions: captionsRes.data ? { srt: captionsRes.data.srt } : undefined,
         };
 
+        const validFinishes: VisualFinish[] = [
+          "standard",
+          "minimal_crisp",
+          "warm_paper",
+          "retro_tv",
+          "survival_noir",
+        ];
+        const visualFinish: VisualFinish = validFinishes.includes(visualFinishRaw as VisualFinish)
+          ? (visualFinishRaw as VisualFinish)
+          : inferRenderFinish(project.visual_style);
+
         const timeline = await buildTimelineFromBundle({
           bundle,
           assetsDir,
@@ -431,8 +447,11 @@ export const Route = createFileRoute("/api/render-video")({
           settingsOverride: {
             aspect_ratio: aspectRatio,
             burn_captions: burnCaptions,
+            kinetic_captions: kineticCaptions,
             audio_polish: audioPolish,
             visual_polish: visualPolish,
+            visual_finish: visualFinish,
+            auto_sfx: autoSfx,
             ai_motion_graphics: aiMotionGraphics,
             quality_preset: qualityPreset as any,
           },

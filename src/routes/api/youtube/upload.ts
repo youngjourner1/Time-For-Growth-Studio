@@ -8,6 +8,7 @@ const uploadMetadata = z.object({
   description: z.string().max(5000),
   tags: z.array(z.string().trim().min(1).max(100)).max(30),
   privacyStatus: z.enum(["private", "unlisted", "public"]),
+  youtubeChannelId: z.string().min(1).max(64).optional(),
 });
 
 function jsonError(message: string, status: number) {

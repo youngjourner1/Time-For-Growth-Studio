@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { workProject } from "@/lib/background.server";
 
-const MAX_PROJECTS_PER_TICK = 3;
+const MAX_PROJECTS_PER_TICK = 6;
 const WORK_BUDGET_MS = 45_000;
 
 export async function runPipelineTick() {

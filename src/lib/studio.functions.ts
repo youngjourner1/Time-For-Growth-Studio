@@ -628,7 +628,7 @@ export const importYouTubeChannel = createServerFn({ method: "POST" })
   )
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
-    const { learnFromYouTubeChannel } = await import("@/lib/youtube-channel-learn.server");
+    const { learnFromYouTubeChannelCore } = await import("@/lib/youtube-channel-learn.server");
     const { data: newChannel, error } = await context.supabase
       .from("channels")
       .insert({
@@ -641,11 +641,12 @@ export const importYouTubeChannel = createServerFn({ method: "POST" })
     fail("Could not create channel container", error);
 
     try {
-      const result = await learnFromYouTubeChannel({
-        data: {
-          channelDbId: newChannel!.id,
-          youtubeUrl: data.youtubeUrl,
-        },
+      const result = await learnFromYouTubeChannelCore({
+        supabase: context.supabase,
+        userId: context.userId,
+        channelDbId: newChannel!.id,
+        youtubeUrl: data.youtubeUrl,
+        createCharacter: true,
       });
 
       await context.supabase
@@ -662,6 +663,7 @@ export const importYouTubeChannel = createServerFn({ method: "POST" })
         channelName: result.channelName,
         niche: result.learnedDna.niche,
         subscribers: result.subscriberCount,
+        characterName: result.createdCharacter?.name ?? result.recommendedCharacter?.name ?? null,
       };
     } catch (err: any) {
       await context.supabase.from("channels").delete().eq("id", newChannel!.id);
@@ -871,16 +873,85 @@ export const addLegacyTimeForGrowthChannel = createServerFn({ method: "POST" })
     return { created };
   });
 
+export const createCharacter = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        channel_id: z.string().uuid().nullable().optional(),
+        name: z.string().trim().min(1).max(80),
+        description: z.string().max(2000).optional(),
+        canonical_prompt: z.string().max(4000).optional(),
+        negative_prompt: z.string().max(4000).optional(),
+        spec: z.record(z.unknown()).optional(),
+        is_default: z.boolean().optional(),
+      })
+      .parse(d),
+  )
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    if (data.channel_id) {
+      const { data: channel, error: chErr } = await context.supabase
+        .from("channels")
+        .select("id")
+        .eq("id", data.channel_id)
+        .eq("user_id", context.userId)
+        .maybeSingle();
+      fail("Could not verify character channel", chErr);
+      if (!channel) throw new Error("Channel not found in your account.");
+    }
+
+    if (data.is_default && data.channel_id) {
+      await context.supabase
+        .from("characters")
+        .update({ is_default: false })
+        .eq("user_id", context.userId)
+        .eq("channel_id", data.channel_id);
+    }
+
+    const { data: row, error } = await context.supabase
+      .from("characters")
+      .insert({
+        user_id: context.userId,
+        channel_id: data.channel_id ?? null,
+        name: data.name,
+        description: data.description ?? "",
+        canonical_prompt: data.canonical_prompt ?? "",
+        negative_prompt: data.negative_prompt ?? "",
+        spec: (data.spec ?? {}) as any,
+        is_default: Boolean(data.is_default),
+      })
+      .select()
+      .single();
+    fail("Could not create the character", error);
+    return row!;
+  });
+
+export const deleteCharacter = createServerFn({ method: "POST" })
+  .inputValidator((d: unknown) => z.object({ id: z.string().uuid() }).parse(d))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const { error } = await context.supabase
+      .from("characters")
+      .delete()
+      .eq("id", data.id)
+      .eq("user_id", context.userId);
+    fail("Could not delete the character", error);
+    return { ok: true };
+  });
+
 export const updateCharacter = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) =>
     z
       .object({
         id: z.string().uuid(),
+        channel_id: z.string().uuid().nullable().optional(),
         name: z.string().min(1).max(80).optional(),
         description: z.string().max(2000).optional(),
         canonical_prompt: z.string().max(4000).optional(),
         negative_prompt: z.string().max(4000).optional(),
         reference_image_url: z.string().url().nullable().optional(),
+        spec: z.record(z.unknown()).optional(),
+        is_default: z.boolean().optional(),
       })
       .parse(d),
   )
@@ -890,7 +961,8 @@ export const updateCharacter = createServerFn({ method: "POST" })
     const { error } = await context.supabase
       .from("characters")
       .update(rest as any)
-      .eq("id", id);
+      .eq("id", id)
+      .eq("user_id", context.userId);
     fail("Could not save the character", error);
     return { ok: true };
   });

@@ -11,7 +11,6 @@ const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const YOUTUBE_API_URL = "https://www.googleapis.com/youtube/v3";
 const ANALYTICS_API_URL = "https://youtubeanalytics.googleapis.com/v2/reports";
-const OFFICIAL_YOUTUBE_CHANNEL_ID = "UC4PFniUnkpdyuEYi0JRBiqA";
 const YOUTUBE_SCOPES = [
   "https://www.googleapis.com/auth/youtube.readonly",
   "https://www.googleapis.com/auth/youtube.upload",
@@ -27,7 +26,20 @@ type YoutubeConfig = {
   stateSecret: string;
 };
 
-type YoutubeConnection = {
+export type StoredYoutubeConnection = {
+  channel_id: string;
+  channel_title: string;
+  channel_thumbnail_url: string | null;
+  custom_url?: string | null;
+  linked_studio_channel_id?: string | null;
+  refresh_token_ciphertext: string;
+  scopes: string[];
+  created_at: string;
+  updated_at: string;
+  is_active?: boolean;
+};
+
+type LegacyYoutubeConnection = {
   user_id: string;
   channel_id: string;
   channel_title: string;
@@ -38,27 +50,15 @@ type YoutubeConnection = {
   updated_at: string;
 };
 
-type DatabaseError = { message: string } | null;
-type QueryResult<T> = PromiseLike<{ data: T; error: DatabaseError }>;
-type WriteResult = PromiseLike<{ error: DatabaseError }>;
-type YoutubeAdminClient = {
-  from: (table: "youtube_connections") => {
-    select: (columns: string) => {
-      eq: (
-        column: "user_id",
-        value: string,
-      ) => {
-        maybeSingle: () => QueryResult<YoutubeConnection | null>;
-      };
-    };
-    upsert: (values: Record<string, unknown>, options: { onConflict: "user_id" }) => WriteResult;
-    delete: () => {
-      eq: (column: "user_id", value: string) => WriteResult;
-    };
-    update: (values: { refresh_token_ciphertext: string; updated_at: string }) => {
-      eq: (column: "user_id", value: string) => WriteResult;
-    };
-  };
+export type PublicYoutubeConnectionSummary = {
+  channelId: string;
+  channelTitle: string;
+  thumbnailUrl: string | null;
+  customUrl: string | null;
+  linkedStudioChannelId: string | null;
+  connectedAt: string;
+  updatedAt: string;
+  isActive: boolean;
 };
 
 function getConfig(): YoutubeConfig {
@@ -95,10 +95,6 @@ function getConfig(): YoutubeConfig {
   };
 }
 
-function adminClient(): YoutubeAdminClient {
-  return supabaseAdmin as unknown as YoutubeAdminClient;
-}
-
 function encryptSecret(value: string, key: Buffer): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -123,14 +119,29 @@ function signState(payload: string, secret: string): string {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
-function createOAuthState(userId: string, nonce: string, secret: string): string {
-  const payload = Buffer.from(JSON.stringify({ userId, issuedAt: Date.now(), nonce })).toString(
-    "base64url",
-  );
+function createOAuthState(
+  userId: string,
+  nonce: string,
+  secret: string,
+  options?: { studioChannelId?: string; returnTo?: string },
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      userId,
+      issuedAt: Date.now(),
+      nonce,
+      studioChannelId: options?.studioChannelId || null,
+      returnTo: options?.returnTo || "/youtube",
+    }),
+  ).toString("base64url");
   return `${payload}.${signState(payload, secret)}`;
 }
 
-function verifyOAuthState(state: string, cookieNonce: string, secret: string): string {
+function verifyOAuthState(
+  state: string,
+  cookieNonce: string,
+  secret: string,
+): { userId: string; studioChannelId: string | null; returnTo: string } {
   const [payload, signature, extra] = state.split(".");
   if (!payload || !signature || extra) throw new Error("Invalid YouTube authorization state.");
   const expected = Buffer.from(signState(payload, secret));
@@ -139,7 +150,13 @@ function verifyOAuthState(state: string, cookieNonce: string, secret: string): s
     throw new Error("Invalid YouTube authorization state.");
   }
 
-  let decoded: { userId?: unknown; issuedAt?: unknown; nonce?: unknown };
+  let decoded: {
+    userId?: unknown;
+    issuedAt?: unknown;
+    nonce?: unknown;
+    studioChannelId?: unknown;
+    returnTo?: unknown;
+  };
   try {
     decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   } catch {
@@ -160,7 +177,22 @@ function verifyOAuthState(state: string, cookieNonce: string, secret: string): s
   ) {
     throw new Error("YouTube authorization state expired. Please try connecting again.");
   }
-  return decoded.userId;
+
+  const returnTo =
+    typeof decoded.returnTo === "string" &&
+    (decoded.returnTo === "/youtube" || decoded.returnTo === "/channels" || decoded.returnTo === "/settings")
+      ? decoded.returnTo
+      : "/youtube";
+
+  const studioChannelId =
+    typeof decoded.studioChannelId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      decoded.studioChannelId,
+    )
+      ? decoded.studioChannelId
+      : null;
+
+  return { userId: decoded.userId, studioChannelId, returnTo };
 }
 
 async function readGoogleError(response: Response, fallback: string): Promise<Error> {
@@ -170,21 +202,132 @@ async function readGoogleError(response: Response, fallback: string): Promise<Er
     if (typeof body.error === "string") message = body.error;
     else if (body.error?.message) message = body.error.message;
   } catch {
-    // Keep the safe fallback if the provider did not return JSON.
+    // Keep safe fallback.
   }
   return new Error(message);
 }
 
-async function getConnection(userId: string): Promise<YoutubeConnection | null> {
-  const { data, error } = await adminClient()
+async function readUserPrefs(userId: string): Promise<Record<string, unknown>> {
+  const { data, error } = await supabaseAdmin
+    .from("user_settings")
+    .select("prefs")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not load user settings: ${error.message}`);
+  if (data?.prefs && typeof data.prefs === "object" && !Array.isArray(data.prefs)) {
+    return { ...(data.prefs as Record<string, unknown>) };
+  }
+  return {};
+}
+
+async function writeUserPrefs(userId: string, prefs: Record<string, unknown>): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from("user_settings")
+    .upsert(
+      {
+        user_id: userId,
+        prefs: prefs as any,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id" },
+    );
+  if (error) throw new Error(`Could not save YouTube connections: ${error.message}`);
+}
+
+async function getLegacyConnection(userId: string): Promise<LegacyYoutubeConnection | null> {
+  const { data, error } = await (supabaseAdmin as any)
     .from("youtube_connections")
     .select(
       "user_id,channel_id,channel_title,channel_thumbnail_url,refresh_token_ciphertext,scopes,created_at,updated_at",
     )
     .eq("user_id", userId)
     .maybeSingle();
-  if (error) throw new Error(`Could not load YouTube connection: ${error.message}`);
-  return data as YoutubeConnection | null;
+  if (error) return null;
+  return (data as LegacyYoutubeConnection | null) ?? null;
+}
+
+async function listStoredConnections(userId: string): Promise<StoredYoutubeConnection[]> {
+  const prefs = await readUserPrefs(userId);
+  const rawList = Array.isArray(prefs["youtube_connections_v2"])
+    ? (prefs["youtube_connections_v2"] as StoredYoutubeConnection[])
+    : [];
+
+  const validList = rawList.filter(
+    (c) =>
+      c &&
+      typeof c === "object" &&
+      typeof c.channel_id === "string" &&
+      typeof c.refresh_token_ciphertext === "string",
+  );
+
+  // Seamless migration: include legacy single-row connection if not already present
+  const legacy = await getLegacyConnection(userId);
+  if (legacy && !validList.some((c) => c.channel_id === legacy.channel_id)) {
+    validList.push({
+      channel_id: legacy.channel_id,
+      channel_title: legacy.channel_title,
+      channel_thumbnail_url: legacy.channel_thumbnail_url,
+      custom_url: null,
+      linked_studio_channel_id: null,
+      refresh_token_ciphertext: legacy.refresh_token_ciphertext,
+      scopes: legacy.scopes ?? [],
+      created_at: legacy.created_at,
+      updated_at: legacy.updated_at,
+      is_active: validList.length === 0,
+    });
+  }
+
+  return validList;
+}
+
+async function saveStoredConnections(
+  userId: string,
+  connections: StoredYoutubeConnection[],
+): Promise<void> {
+  const prefs = await readUserPrefs(userId);
+  prefs["youtube_connections_v2"] = connections;
+  await writeUserPrefs(userId, prefs);
+
+  // Sync active/first connection to legacy table if available
+  const active = connections.find((c) => c.is_active) ?? connections[0];
+  try {
+    if (active) {
+      await (supabaseAdmin as any)
+        .from("youtube_connections")
+        .upsert(
+          {
+            user_id: userId,
+            channel_id: active.channel_id,
+            channel_title: active.channel_title,
+            channel_thumbnail_url: active.channel_thumbnail_url,
+            refresh_token_ciphertext: active.refresh_token_ciphertext,
+            scopes: active.scopes,
+            updated_at: active.updated_at,
+          },
+          { onConflict: "user_id" },
+        );
+    } else {
+      await (supabaseAdmin as any).from("youtube_connections").delete().eq("user_id", userId);
+    }
+  } catch {
+    // Non-fatal if legacy table has schema variations
+  }
+}
+
+async function getTargetConnection(
+  userId: string,
+  youtubeChannelId?: string,
+): Promise<StoredYoutubeConnection> {
+  const list = await listStoredConnections(userId);
+  if (list.length === 0) {
+    throw new Error("Connect at least one YouTube channel first.");
+  }
+  if (youtubeChannelId) {
+    const match = list.find((c) => c.channel_id === youtubeChannelId);
+    if (!match) throw new Error("Selected YouTube channel is not connected.");
+    return match;
+  }
+  return list.find((c) => c.is_active) ?? list[0]!;
 }
 
 async function exchangeCode(
@@ -227,7 +370,11 @@ async function googleJson<T>(url: string, accessToken: string, init?: RequestIni
   return (await response.json()) as T;
 }
 
-export function createYoutubeAuthorizationUrl(userId: string, nonce: string): string {
+export function createYoutubeAuthorizationUrl(
+  userId: string,
+  nonce: string,
+  options?: { studioChannelId?: string; returnTo?: string },
+): string {
   const config = getConfig();
   if (!/^[A-Za-z0-9_-]{32,64}$/.test(nonce)) throw new Error("Invalid YouTube OAuth nonce.");
   const url = new URL(GOOGLE_AUTH_URL);
@@ -237,9 +384,9 @@ export function createYoutubeAuthorizationUrl(userId: string, nonce: string): st
     response_type: "code",
     scope: YOUTUBE_SCOPES.join(" "),
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     include_granted_scopes: "true",
-    state: createOAuthState(userId, nonce, config.stateSecret),
+    state: createOAuthState(userId, nonce, config.stateSecret, options),
   }).toString();
   return url.toString();
 }
@@ -248,27 +395,32 @@ export async function completeYoutubeAuthorization(
   code: string,
   state: string,
   cookieNonce: string,
-): Promise<void> {
+): Promise<{ returnTo: string; channelId: string; channelTitle: string }> {
   const config = getConfig();
-  const userId = verifyOAuthState(state, cookieNonce, config.stateSecret);
+  const { userId, studioChannelId, returnTo } = verifyOAuthState(
+    state,
+    cookieNonce,
+    config.stateSecret,
+  );
   const tokenData = await exchangeCode(code, config);
   if (!tokenData.access_token) throw new Error("Google did not return an access token.");
 
   const channelResponse = await googleJson<{
     items?: Array<{
       id: string;
-      snippet?: { title?: string; thumbnails?: { default?: { url?: string } } };
+      snippet?: {
+        title?: string;
+        customUrl?: string;
+        thumbnails?: { default?: { url?: string } };
+      };
     }>;
   }>(`${YOUTUBE_API_URL}/channels?part=snippet&mine=true`, tokenData.access_token);
   const channel = channelResponse.items?.[0];
   if (!channel?.id) throw new Error("The authorized Google account has no YouTube channel.");
-  if (channel.id !== OFFICIAL_YOUTUBE_CHANNEL_ID) {
-    throw new Error(
-      "The Google account authorized a different YouTube channel. Connect the official channel and try again.",
-    );
-  }
 
-  const existing = await getConnection(userId);
+  const connections = await listStoredConnections(userId);
+  const existing = connections.find((c) => c.channel_id === channel.id);
+
   const refreshToken = tokenData.refresh_token
     ? encryptSecret(tokenData.refresh_token, config.encryptionKey)
     : existing?.refresh_token_ciphertext;
@@ -278,51 +430,133 @@ export async function completeYoutubeAuthorization(
     );
   }
 
+  const now = new Date().toISOString();
   const scopes = (tokenData.scope ?? YOUTUBE_SCOPES.join(" ")).split(/\s+/).filter(Boolean);
-  const { error } = await adminClient()
-    .from("youtube_connections")
-    .upsert(
-      {
-        user_id: userId,
-        channel_id: channel.id,
-        channel_title: channel.snippet?.title ?? "YouTube channel",
-        channel_thumbnail_url: channel.snippet?.thumbnails?.default?.url ?? null,
-        refresh_token_ciphertext: refreshToken,
-        scopes,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "user_id" },
-    );
-  if (error) throw new Error(`Could not save YouTube connection: ${error.message}`);
-}
+  const nextEntry: StoredYoutubeConnection = {
+    channel_id: channel.id,
+    channel_title: channel.snippet?.title ?? "YouTube channel",
+    channel_thumbnail_url: channel.snippet?.thumbnails?.default?.url ?? null,
+    custom_url: channel.snippet?.customUrl ?? existing?.custom_url ?? null,
+    linked_studio_channel_id: studioChannelId ?? existing?.linked_studio_channel_id ?? null,
+    refresh_token_ciphertext: refreshToken,
+    scopes,
+    created_at: existing?.created_at ?? now,
+    updated_at: now,
+    is_active: true,
+  };
 
-export async function getYoutubeConnectionStatus(userId: string) {
-  const connection = await getConnection(userId);
-  if (!connection) return { connected: false as const };
+  const updatedList = connections
+    .filter((c) => c.channel_id !== channel.id)
+    .map((c) => ({ ...c, is_active: false as const }));
+  updatedList.unshift(nextEntry);
+
+  await saveStoredConnections(userId, updatedList);
   return {
-    connected: true as const,
-    channelId: connection.channel_id,
-    channelTitle: connection.channel_title,
-    thumbnailUrl: connection.channel_thumbnail_url,
-    connectedAt: connection.created_at,
+    returnTo,
+    channelId: nextEntry.channel_id,
+    channelTitle: nextEntry.channel_title,
   };
 }
 
-export async function disconnectYoutube(userId: string): Promise<void> {
-  const { error } = await adminClient().from("youtube_connections").delete().eq("user_id", userId);
-  if (error) throw new Error(`Could not disconnect YouTube: ${error.message}`);
+export async function getYoutubeConnectionStatus(userId: string) {
+  const list = await listStoredConnections(userId);
+  if (list.length === 0) {
+    return {
+      connected: false as const,
+      connections: [] as PublicYoutubeConnectionSummary[],
+    };
+  }
+  const active = list.find((c) => c.is_active) ?? list[0]!;
+  const connections: PublicYoutubeConnectionSummary[] = list.map((c) => ({
+    channelId: c.channel_id,
+    channelTitle: c.channel_title,
+    thumbnailUrl: c.channel_thumbnail_url,
+    customUrl: c.custom_url ?? null,
+    linkedStudioChannelId: c.linked_studio_channel_id ?? null,
+    connectedAt: c.created_at,
+    updatedAt: c.updated_at,
+    isActive: c.channel_id === active.channel_id,
+  }));
+
+  return {
+    connected: true as const,
+    channelId: active.channel_id,
+    channelTitle: active.channel_title,
+    thumbnailUrl: active.channel_thumbnail_url,
+    connectedAt: active.created_at,
+    connections,
+  };
 }
 
-async function getAccessToken(userId: string): Promise<string> {
+export async function setActiveYoutubeChannel(
+  userId: string,
+  youtubeChannelId: string,
+): Promise<void> {
+  const list = await listStoredConnections(userId);
+  if (!list.some((c) => c.channel_id === youtubeChannelId)) {
+    throw new Error("That YouTube channel is not connected.");
+  }
+  const updated = list.map((c) => ({
+    ...c,
+    is_active: c.channel_id === youtubeChannelId,
+  }));
+  await saveStoredConnections(userId, updated);
+}
+
+export async function linkYoutubeToStudioChannel(
+  userId: string,
+  youtubeChannelId: string,
+  studioChannelId: string | null,
+): Promise<void> {
+  const list = await listStoredConnections(userId);
+  if (!list.some((c) => c.channel_id === youtubeChannelId)) {
+    throw new Error("That YouTube channel is not connected.");
+  }
+  const updated = list.map((c) => {
+    if (c.channel_id === youtubeChannelId) {
+      return {
+        ...c,
+        linked_studio_channel_id: studioChannelId,
+        updated_at: new Date().toISOString(),
+      };
+    }
+    // Ensure a studio channel is linked to at most one YouTube connection at a time
+    if (studioChannelId && c.linked_studio_channel_id === studioChannelId) {
+      return { ...c, linked_studio_channel_id: null };
+    }
+    return c;
+  });
+  await saveStoredConnections(userId, updated);
+}
+
+export async function disconnectYoutube(
+  userId: string,
+  youtubeChannelId?: string,
+): Promise<void> {
+  if (!youtubeChannelId) {
+    await saveStoredConnections(userId, []);
+    return;
+  }
+  const list = await listStoredConnections(userId);
+  const remaining = list.filter((c) => c.channel_id !== youtubeChannelId);
+  if (remaining.length > 0 && !remaining.some((c) => c.is_active)) {
+    remaining[0]!.is_active = true;
+  }
+  await saveStoredConnections(userId, remaining);
+}
+
+async function getAccessToken(userId: string, youtubeChannelId?: string): Promise<{
+  accessToken: string;
+  connection: StoredYoutubeConnection;
+}> {
   const config = getConfig();
-  const connection = await getConnection(userId);
-  if (!connection) throw new Error("Connect your YouTube channel first.");
+  const connection = await getTargetConnection(userId, youtubeChannelId);
   let refreshToken: string;
   try {
     refreshToken = decryptSecret(connection.refresh_token_ciphertext, config.encryptionKey);
   } catch {
     throw new Error(
-      "Saved YouTube credentials cannot be decrypted. Disconnect and reconnect your channel.",
+      `Saved YouTube credentials for "${connection.channel_title}" cannot be decrypted. Disconnect and reconnect it.`,
     );
   }
 
@@ -339,22 +573,25 @@ async function getAccessToken(userId: string): Promise<string> {
   if (!response.ok) {
     const error = await readGoogleError(response, "Could not refresh YouTube authorization.");
     throw new Error(
-      `YouTube authorization expired or was revoked. Reconnect the channel. (${error.message})`,
+      `YouTube authorization for "${connection.channel_title}" expired or was revoked. Reconnect it. (${error.message})`,
     );
   }
   const data = (await response.json()) as { access_token?: string; refresh_token?: string };
   if (!data.access_token) throw new Error("Google did not return a refreshed access token.");
   if (data.refresh_token) {
-    const { error } = await adminClient()
-      .from("youtube_connections")
-      .update({
-        refresh_token_ciphertext: encryptSecret(data.refresh_token, config.encryptionKey),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("user_id", userId);
-    if (error) throw new Error(`Could not update YouTube credentials: ${error.message}`);
+    const all = await listStoredConnections(userId);
+    const updated = all.map((c) =>
+      c.channel_id === connection.channel_id
+        ? {
+            ...c,
+            refresh_token_ciphertext: encryptSecret(data.refresh_token!, config.encryptionKey),
+            updated_at: new Date().toISOString(),
+          }
+        : c,
+    );
+    await saveStoredConnections(userId, updated);
   }
-  return data.access_token;
+  return { accessToken: data.access_token, connection };
 }
 
 async function youtubeRequest<T>(
@@ -362,16 +599,16 @@ async function youtubeRequest<T>(
   path: string,
   params: Record<string, string>,
   init?: RequestInit,
+  youtubeChannelId?: string,
 ): Promise<T> {
-  const accessToken = await getAccessToken(userId);
+  const { accessToken } = await getAccessToken(userId, youtubeChannelId);
   const url = new URL(`${YOUTUBE_API_URL}/${path}`);
   url.search = new URLSearchParams(params).toString();
   return googleJson<T>(url.toString(), accessToken, init);
 }
 
-export async function getYoutubeDashboard(userId: string) {
-  const connection = await getConnection(userId);
-  if (!connection) throw new Error("Connect your YouTube channel first.");
+export async function getYoutubeDashboard(userId: string, youtubeChannelId?: string) {
+  const connection = await getTargetConnection(userId, youtubeChannelId);
 
   const [channelData, playlistData, analytics] = await Promise.all([
     youtubeRequest<{
@@ -379,19 +616,31 @@ export async function getYoutubeDashboard(userId: string) {
         statistics?: Record<string, string>;
         contentDetails?: { relatedPlaylists?: { uploads?: string } };
       }>;
-    }>(userId, "channels", { part: "statistics,contentDetails", id: connection.channel_id }),
+    }>(
+      userId,
+      "channels",
+      { part: "statistics,contentDetails", id: connection.channel_id },
+      undefined,
+      connection.channel_id,
+    ),
     youtubeRequest<{
       items?: Array<{
         id: string;
         snippet?: { title?: string; description?: string };
         status?: { privacyStatus?: string };
       }>;
-    }>(userId, "playlists", {
-      part: "snippet,status",
-      channelId: connection.channel_id,
-      maxResults: "25",
-    }),
-    getYoutubeAnalytics(userId),
+    }>(
+      userId,
+      "playlists",
+      {
+        part: "snippet,status",
+        channelId: connection.channel_id,
+        maxResults: "25",
+      },
+      undefined,
+      connection.channel_id,
+    ),
+    getYoutubeAnalytics(userId, connection.channel_id),
   ]);
   const channel = channelData.items?.[0];
   const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
@@ -405,11 +654,17 @@ export async function getYoutubeDashboard(userId: string) {
             thumbnails?: { medium?: { url?: string } };
           };
         }>;
-      }>(userId, "playlistItems", {
-        part: "snippet,contentDetails",
-        playlistId: uploadsPlaylistId,
-        maxResults: "25",
-      })
+      }>(
+        userId,
+        "playlistItems",
+        {
+          part: "snippet,contentDetails",
+          playlistId: uploadsPlaylistId,
+          maxResults: "25",
+        },
+        undefined,
+        connection.channel_id,
+      )
     : { items: [] };
   const videoIds = (playlistItems.items ?? [])
     .map((item) => item.contentDetails?.videoId)
@@ -422,7 +677,13 @@ export async function getYoutubeDashboard(userId: string) {
           status?: { privacyStatus?: string };
           statistics?: Record<string, string>;
         }>;
-      }>(userId, "videos", { part: "snippet,status,statistics", id: videoIds.join(",") })
+      }>(
+        userId,
+        "videos",
+        { part: "snippet,status,statistics", id: videoIds.join(",") },
+        undefined,
+        connection.channel_id,
+      )
     : { items: [] };
 
   return {
@@ -438,24 +699,33 @@ export async function getYoutubeDashboard(userId: string) {
   };
 }
 
-export async function getYoutubeAnalytics(userId: string) {
+export async function getYoutubeAnalytics(userId: string, youtubeChannelId?: string) {
   const end = new Date();
   const start = new Date(end.getTime() - 28 * 24 * 60 * 60 * 1000);
   const formatDate = (date: Date) => date.toISOString().slice(0, 10);
-  const accessToken = await getAccessToken(userId);
+  const { accessToken, connection } = await getAccessToken(userId, youtubeChannelId);
   const url = new URL(ANALYTICS_API_URL);
   url.search = new URLSearchParams({
-    ids: "channel==MINE",
+    ids: `channel==${connection.channel_id}`,
     startDate: formatDate(start),
     endDate: formatDate(end),
     metrics: "views,estimatedMinutesWatched,subscribersGained",
     dimensions: "day",
     sort: "day",
   }).toString();
-  return googleJson<{
-    columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
-    rows?: Array<Array<string | number | null>>;
-  }>(url.toString(), accessToken);
+  try {
+    return await googleJson<{
+      columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
+      rows?: Array<Array<string | number | null>>;
+    }>(url.toString(), accessToken);
+  } catch {
+    // Fallback to channel==MINE if brand-account id syntax returns forbidden
+    url.searchParams.set("ids", "channel==MINE");
+    return googleJson<{
+      columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
+      rows?: Array<Array<string | number | null>>;
+    }>(url.toString(), accessToken);
+  }
 }
 
 export async function updateYoutubeVideo(
@@ -466,11 +736,18 @@ export async function updateYoutubeVideo(
     description: string;
     tags: string[];
     privacyStatus: "private" | "unlisted" | "public";
+    youtubeChannelId?: string;
   },
 ) {
   const existing = await youtubeRequest<{
     items?: Array<{ snippet?: Record<string, unknown>; status?: Record<string, unknown> }>;
-  }>(userId, "videos", { part: "snippet,status", id: input.videoId });
+  }>(
+    userId,
+    "videos",
+    { part: "snippet,status", id: input.videoId },
+    undefined,
+    input.youtubeChannelId,
+  );
   const video = existing.items?.[0];
   if (!video?.snippet || !video.status)
     throw new Error("YouTube video was not found or cannot be edited.");
@@ -490,12 +767,18 @@ export async function updateYoutubeVideo(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: input.videoId, snippet, status }),
     },
+    input.youtubeChannelId,
   );
 }
 
 export async function createYoutubePlaylist(
   userId: string,
-  input: { title: string; description: string; privacyStatus: "private" | "unlisted" | "public" },
+  input: {
+    title: string;
+    description: string;
+    privacyStatus: "private" | "unlisted" | "public";
+    youtubeChannelId?: string;
+  },
 ) {
   return youtubeRequest<{ id: string }>(
     userId,
@@ -509,6 +792,7 @@ export async function createYoutubePlaylist(
         status: { privacyStatus: input.privacyStatus },
       }),
     },
+    input.youtubeChannelId,
   );
 }
 
@@ -519,11 +803,18 @@ export async function updateYoutubePlaylist(
     title: string;
     description: string;
     privacyStatus: "private" | "unlisted" | "public";
+    youtubeChannelId?: string;
   },
 ) {
   const existing = await youtubeRequest<{
     items?: Array<{ snippet?: Record<string, unknown>; status?: Record<string, unknown> }>;
-  }>(userId, "playlists", { part: "snippet,status", id: input.playlistId });
+  }>(
+    userId,
+    "playlists",
+    { part: "snippet,status", id: input.playlistId },
+    undefined,
+    input.youtubeChannelId,
+  );
   const playlist = existing.items?.[0];
   if (!playlist?.snippet || !playlist.status)
     throw new Error("YouTube playlist was not found or cannot be edited.");
@@ -540,6 +831,7 @@ export async function updateYoutubePlaylist(
         status: { ...playlist.status, privacyStatus: input.privacyStatus },
       }),
     },
+    input.youtubeChannelId,
   );
 }
 
@@ -547,6 +839,7 @@ export async function addYoutubeVideoToPlaylist(
   userId: string,
   playlistId: string,
   videoId: string,
+  youtubeChannelId?: string,
 ) {
   return youtubeRequest<{ id: string }>(
     userId,
@@ -562,10 +855,15 @@ export async function addYoutubeVideoToPlaylist(
         },
       }),
     },
+    youtubeChannelId,
   );
 }
 
-export async function listYoutubeComments(userId: string, videoId: string) {
+export async function listYoutubeComments(
+  userId: string,
+  videoId: string,
+  youtubeChannelId?: string,
+) {
   return youtubeRequest<{
     items?: Array<{
       id: string;
@@ -577,10 +875,21 @@ export async function listYoutubeComments(userId: string, videoId: string) {
         canReply?: boolean;
       };
     }>;
-  }>(userId, "commentThreads", { part: "snippet", videoId, maxResults: "50", order: "time" });
+  }>(
+    userId,
+    "commentThreads",
+    { part: "snippet", videoId, maxResults: "50", order: "time" },
+    undefined,
+    youtubeChannelId,
+  );
 }
 
-export async function replyYoutubeComment(userId: string, parentId: string, text: string) {
+export async function replyYoutubeComment(
+  userId: string,
+  parentId: string,
+  text: string,
+  youtubeChannelId?: string,
+) {
   return youtubeRequest<{ id: string }>(
     userId,
     "comments",
@@ -590,6 +899,7 @@ export async function replyYoutubeComment(userId: string, parentId: string, text
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ snippet: { parentId, textOriginal: text } }),
     },
+    youtubeChannelId,
   );
 }
 
@@ -597,12 +907,14 @@ export async function moderateYoutubeComment(
   userId: string,
   commentId: string,
   moderationStatus: "heldForReview" | "published" | "rejected",
+  youtubeChannelId?: string,
 ) {
   return youtubeRequest<{ id: string }>(
     userId,
     "comments/setModerationStatus",
     { id: commentId, moderationStatus },
     { method: "POST" },
+    youtubeChannelId,
   );
 }
 
@@ -610,6 +922,7 @@ export async function streamYoutubeThumbnailUpload(
   userId: string,
   videoId: string,
   request: Request,
+  youtubeChannelId?: string,
 ) {
   const contentLength = Number(request.headers.get("x-upload-length"));
   const contentType = request.headers.get("content-type") ?? "";
@@ -624,7 +937,7 @@ export async function streamYoutubeThumbnailUpload(
     throw new Error("YouTube thumbnails must be JPEG or PNG images.");
   }
   if (!request.body) throw new Error("The thumbnail upload body is empty.");
-  const accessToken = await getAccessToken(userId);
+  const { accessToken } = await getAccessToken(userId, youtubeChannelId);
   const response = await fetch(
     `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`,
     {
@@ -650,6 +963,7 @@ export async function streamYoutubeVideoUpload(
     description: string;
     tags: string[];
     privacyStatus: "private" | "unlisted" | "public";
+    youtubeChannelId?: string;
   },
 ) {
   const contentLength = Number(request.headers.get("x-upload-length"));
@@ -664,7 +978,7 @@ export async function streamYoutubeVideoUpload(
   if (!contentType.startsWith("video/")) throw new Error("Upload a supported video file.");
   if (!request.body) throw new Error("The video upload body is empty.");
 
-  const accessToken = await getAccessToken(userId);
+  const { accessToken } = await getAccessToken(userId, input.youtubeChannelId);
   const startResponse = await fetch(
     "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
     {

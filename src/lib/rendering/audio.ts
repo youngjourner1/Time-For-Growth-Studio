@@ -88,19 +88,26 @@ export function buildAudioFilterComplex({
   musicVolume,
   targetDuration,
   audioPolish,
+  sfxDelaysMs = [],
+  sfxVolume = 0.28,
 }: {
   hasVoiceover: boolean;
   hasMusic: boolean;
   musicVolume: number;
   targetDuration: number;
   audioPolish: boolean;
+  sfxDelaysMs?: number[];
+  sfxVolume?: number;
 }): string {
-  if (!hasVoiceover && !hasMusic) throw new Error("At least one audio track is required.");
+  if (!hasVoiceover && !hasMusic && sfxDelaysMs.length === 0) {
+    throw new Error("At least one audio track is required.");
+  }
 
   const filters: string[] = [];
   let inputIndex = 0;
   let voiceLabel: string | null = null;
   let musicLabel: string | null = null;
+  const sfxLabels: string[] = [];
 
   if (hasVoiceover) {
     const voiceProcessing = audioPolish
@@ -121,31 +128,99 @@ export function buildAudioFilterComplex({
         : "";
     filters.push(`[${inputIndex}:a]volume=${volume.toFixed(3)}${fadeFilters}[music]`);
     musicLabel = "music";
+    inputIndex++;
   }
 
+  for (let i = 0; i < sfxDelaysMs.length; i++) {
+    const delayMs = Math.max(0, Math.round(sfxDelaysMs[i]!));
+    const clampedVol = Math.min(0.75, Math.max(0.02, sfxVolume));
+    const label = `sfx${i}`;
+    filters.push(
+      `[${inputIndex}:a]volume=${clampedVol.toFixed(3)},adelay=${delayMs}|${delayMs}[${label}]`,
+    );
+    sfxLabels.push(label);
+    inputIndex++;
+  }
+
+  let baseMixLabel: string | null = null;
   if (voiceLabel && musicLabel) {
     filters.push(
       `[${musicLabel}][${voiceLabel}]sidechaincompress=threshold=0.035:ratio=8:attack=25:release=650:makeup=1[ducked]`,
     );
     filters.push(
-      `[${voiceLabel}][ducked]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[out]`,
+      `[${voiceLabel}][ducked]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95[base_or_out]`,
     );
+    baseMixLabel = "base_or_out";
   } else if (voiceLabel) {
-    filters.push(`[${voiceLabel}]alimiter=limit=0.95[out]`);
+    filters.push(`[${voiceLabel}]alimiter=limit=0.95[base_or_out]`);
+    baseMixLabel = "base_or_out";
   } else if (musicLabel) {
-    filters.push(`[${musicLabel}]alimiter=limit=0.95[out]`);
+    filters.push(`[${musicLabel}]alimiter=limit=0.95[base_or_out]`);
+    baseMixLabel = "base_or_out";
   }
+
+  if (sfxLabels.length === 0 && baseMixLabel) {
+    // Preserve exact [out] tag expected by single/dual-track mixes
+    const lastIdx = filters.length - 1;
+    filters[lastIdx] = filters[lastIdx]!.replace("[base_or_out]", "[out]");
+    return filters.join(";");
+  }
+
+  const mixInputs = [
+    ...(baseMixLabel ? [`[${baseMixLabel}]`] : []),
+    ...sfxLabels.map((l) => `[${l}]`),
+  ];
+  filters.push(
+    `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:normalize=0:dropout_transition=1,alimiter=limit=0.95[out]`,
+  );
 
   return filters.join(";");
 }
 
 /**
- * Clean dialogue, duck and fade optional music, then encode a normalized AAC mix.
+ * Generates clean procedural transition/hook SFX WAV files using FFmpeg synthesis.
+ */
+export async function generateProceduralSfxFiles(outputDir: string): Promise<{
+  hookPopPath: string;
+  whooshPath: string;
+}> {
+  await fs.mkdir(outputDir, { recursive: true });
+  const hookPopPath = path.join(outputDir, "sfx_hook_pop.wav");
+  const whooshPath = path.join(outputDir, "sfx_whoosh.wav");
+
+  // Clean soft sub-pop + warm chime (0.35s) for opening hook
+  await execFileAsync("ffmpeg", [
+    "-y",
+    "-f", "lavfi",
+    "-i", "sine=frequency=110:duration=0.35",
+    "-af", "afade=t=in:st=0:d=0.02,afade=t=out:st=0.08:d=0.27,volume=0.55",
+    "-ar", "44100",
+    "-ac", "2",
+    hookPopPath,
+  ]);
+
+  // Clean filtered air-whoosh (0.40s) for subtle scene shifts
+  await execFileAsync("ffmpeg", [
+    "-y",
+    "-f", "lavfi",
+    "-i", "anoisesrc=color=pink:duration=0.40:amplitude=0.35",
+    "-af", "bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.22,volume=0.45",
+    "-ar", "44100",
+    "-ac", "2",
+    whooshPath,
+  ]);
+
+  return { hookPopPath, whooshPath };
+}
+
+/**
+ * Clean dialogue, duck and fade optional music, mix optional SFX, then encode a normalized AAC mix.
  */
 export async function mixAudioTracks({
   voiceoverPath,
   musicPath,
   musicVolume = 0.12,
+  sfxTracks = [],
   outputPath,
   targetDuration,
   audioPolish = false,
@@ -153,16 +228,21 @@ export async function mixAudioTracks({
   voiceoverPath?: string | undefined;
   musicPath?: string | undefined;
   musicVolume?: number | undefined;
+  sfxTracks?: { file_path: string; start_time_seconds: number; volume?: number }[] | undefined;
   outputPath: string;
   targetDuration?: number | undefined;
   audioPolish?: boolean | undefined;
 }): Promise<string> {
-  if (!voiceoverPath && !musicPath) throw new Error("No audio files were provided for mixing.");
+  if (!voiceoverPath && !musicPath && sfxTracks.length === 0) {
+    throw new Error("No audio files were provided for mixing.");
+  }
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
 
+  const cappedSfx = sfxTracks.slice(0, 16);
   const inputs = [
     ...(voiceoverPath ? ["-i", voiceoverPath] : []),
     ...(musicPath ? ["-stream_loop", "-1", "-i", musicPath] : []),
+    ...cappedSfx.flatMap((t) => ["-i", t.file_path]),
   ];
   const filterComplex = buildAudioFilterComplex({
     hasVoiceover: Boolean(voiceoverPath),
@@ -170,6 +250,8 @@ export async function mixAudioTracks({
     musicVolume: musicVolume ?? 0.12,
     targetDuration: targetDuration ?? 0,
     audioPolish,
+    sfxDelaysMs: cappedSfx.map((t) => Math.max(0, Math.round(t.start_time_seconds * 1000))),
+    sfxVolume: cappedSfx[0]?.volume ?? 0.28,
   });
   const args = [
     "-y",

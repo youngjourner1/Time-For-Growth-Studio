@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { CheckCircle2, ExternalLink, Loader2, RefreshCw, Upload, Youtube } from "lucide-react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Link2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+  Youtube,
+} from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { getWorkspace } from "@/lib/studio.functions";
 import {
   addYoutubeVideoToPlaylist,
   createYoutubePlaylist,
@@ -10,8 +21,10 @@ import {
   getYoutubeComments,
   getYoutubeConnectionStatus,
   getYoutubeDashboard,
+  linkYoutubeConnectionToStudioChannel,
   moderateYoutubeComment,
   replyToYoutubeComment,
+  setActiveYoutubeConnection,
   updateYoutubePlaylist,
   updateYoutubeVideo,
 } from "@/lib/youtube.functions";
@@ -63,6 +76,7 @@ function prettyCount(value?: string): string {
 function YoutubeVideoEditor({
   video,
   playlists,
+  youtubeChannelId,
   onSaved,
   onPlaylistAdded,
   onThumbnailSaved,
@@ -70,6 +84,7 @@ function YoutubeVideoEditor({
 }: {
   video: Video;
   playlists: Playlist[];
+  youtubeChannelId?: string;
   onSaved: () => void;
   onPlaylistAdded: () => void;
   onThumbnailSaved: (message: string) => void;
@@ -103,6 +118,7 @@ function YoutubeVideoEditor({
             .filter(Boolean)
             .slice(0, 30),
           privacyStatus: privacy,
+          youtubeChannelId,
         },
       });
       onSaved();
@@ -117,7 +133,7 @@ function YoutubeVideoEditor({
     if (!playlistId) return;
     setBusy(true);
     try {
-      await addToPlaylist({ data: { playlistId, videoId: video.id } });
+      await addToPlaylist({ data: { playlistId, videoId: video.id, youtubeChannelId } });
       onPlaylistAdded();
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not add video to playlist.");
@@ -133,18 +149,17 @@ function YoutubeVideoEditor({
       const { data: sessionData, error } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
       if (error || !accessToken) throw new Error("Your session expired. Please sign in again.");
-      const response = await fetch(
-        `/api/youtube/thumbnail?videoId=${encodeURIComponent(video.id)}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": file.type,
-            "X-Upload-Length": String(file.size),
-          },
-          body: file,
+      const qs = new URLSearchParams({ videoId: video.id });
+      if (youtubeChannelId) qs.set("youtubeChannelId", youtubeChannelId);
+      const response = await fetch(`/api/youtube/thumbnail?${qs.toString()}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": file.type,
+          "X-Upload-Length": String(file.size),
         },
-      );
+        body: file,
+      });
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Could not update the thumbnail.");
       onThumbnailSaved("YouTube thumbnail updated.");
@@ -253,10 +268,12 @@ function YoutubeVideoEditor({
 
 function YoutubePlaylistEditor({
   playlist,
+  youtubeChannelId,
   onSaved,
   onError,
 }: {
   playlist: Playlist;
+  youtubeChannelId?: string;
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
@@ -313,6 +330,7 @@ function YoutubePlaylistEditor({
                   title: title.trim(),
                   description,
                   privacyStatus: privacy,
+                  youtubeChannelId,
                 },
               });
               onSaved();
@@ -335,11 +353,14 @@ export function YoutubeConnectionSection() {
   const queryClient = useQueryClient();
   const statusRequest = useServerFn(getYoutubeConnectionStatus);
   const dashboardRequest = useServerFn(getYoutubeDashboard);
+  const setActiveRequest = useServerFn(setActiveYoutubeConnection);
+  const linkStudioRequest = useServerFn(linkYoutubeConnectionToStudioChannel);
   const disconnectRequest = useServerFn(disconnectYoutubeChannel);
   const createPlaylistRequest = useServerFn(createYoutubePlaylist);
   const commentsRequest = useServerFn(getYoutubeComments);
   const replyRequest = useServerFn(replyToYoutubeComment);
   const moderateRequest = useServerFn(moderateYoutubeComment);
+
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -351,39 +372,70 @@ export function YoutubeConnectionSection() {
   const [playlistDescription, setPlaylistDescription] = useState("");
   const [selectedVideoId, setSelectedVideoId] = useState("");
   const [replyText, setReplyText] = useState("");
+  const [selectedChannelId, setSelectedChannelId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     const url = new URL(window.location.href);
     const result = url.searchParams.get("youtube");
-    if (result === "connected") setNotice("YouTube channel connected successfully.");
-    if (result === "error")
+    const connectedName = url.searchParams.get("channelTitle");
+    if (result === "connected") {
+      setNotice(
+        connectedName
+          ? `YouTube channel "${connectedName}" connected successfully.`
+          : "YouTube channel connected successfully.",
+      );
+    }
+    if (result === "error") {
       setNotice("YouTube connection was not completed. Check Google authorization and try again.");
+    }
     if (result) {
       url.searchParams.delete("youtube");
+      url.searchParams.delete("channelTitle");
       url.searchParams.delete("reason");
       window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
     }
   }, []);
 
+  const workspaceQuery = useQuery({
+    queryKey: ["workspace"],
+    queryFn: () => getWorkspace(),
+  });
+  const studioChannels = workspaceQuery.data?.channels ?? [];
+
   const statusQuery = useQuery({
     queryKey: ["youtube-connection"],
     queryFn: () => statusRequest(),
   });
-  const connectedStatus = statusQuery.data?.connected ? statusQuery.data : null;
-  const connected = connectedStatus !== null;
+
+  const connections = statusQuery.data?.connections ?? [];
+  const connected = Boolean(statusQuery.data?.connected && connections.length > 0);
+  const activeChannelId = useMemo(() => {
+    if (selectedChannelId && connections.some((c) => c.channelId === selectedChannelId)) {
+      return selectedChannelId;
+    }
+    return statusQuery.data?.channelId ?? connections[0]?.channelId;
+  }, [selectedChannelId, connections, statusQuery.data?.channelId]);
+
+  const activeConnection = connections.find((c) => c.channelId === activeChannelId) ?? null;
+
   const youtubeConfigMissing =
     statusQuery.error instanceof Error &&
     statusQuery.error.message.includes("YouTube integration is not configured");
+
   const dashboardQuery = useQuery({
-    queryKey: ["youtube-dashboard"],
-    queryFn: () => dashboardRequest() as Promise<Dashboard>,
-    enabled: connected,
+    queryKey: ["youtube-dashboard", activeChannelId],
+    queryFn: () =>
+      dashboardRequest({ data: { youtubeChannelId: activeChannelId } }) as Promise<Dashboard>,
+    enabled: connected && Boolean(activeChannelId),
   });
+
   const commentsQuery = useQuery({
-    queryKey: ["youtube-comments", selectedVideoId],
-    queryFn: () => commentsRequest({ data: { videoId: selectedVideoId } }),
-    enabled: connected && Boolean(selectedVideoId),
+    queryKey: ["youtube-comments", activeChannelId, selectedVideoId],
+    queryFn: () =>
+      commentsRequest({ data: { videoId: selectedVideoId, youtubeChannelId: activeChannelId } }),
+    enabled: connected && Boolean(selectedVideoId) && Boolean(activeChannelId),
   });
+
   const dashboard = dashboardQuery.data as Dashboard | undefined;
   const analyticsSummary = useMemo(() => {
     const rows = dashboard?.analytics?.rows ?? [];
@@ -405,7 +457,7 @@ export function YoutubeConnectionSection() {
     ]);
   };
 
-  const connect = async () => {
+  const connect = async (studioChannelId?: string) => {
     setBusy(true);
     try {
       const { data: sessionData, error } = await supabase.auth.getSession();
@@ -413,7 +465,14 @@ export function YoutubeConnectionSection() {
       if (error || !accessToken) throw new Error("Your session expired. Please sign in again.");
       const response = await fetch("/api/youtube/oauth/start", {
         method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          studioChannelId: studioChannelId || undefined,
+          returnTo: "/youtube",
+        }),
       });
       const result = (await response.json()) as { authorizationUrl?: string; error?: string };
       if (!response.ok || !result.authorizationUrl) {
@@ -427,14 +486,45 @@ export function YoutubeConnectionSection() {
     }
   };
 
-  const disconnect = async () => {
-    if (!window.confirm("Disconnect YouTube? The app will stop reading and changing your channel."))
-      return;
+  const switchChannel = async (channelId: string) => {
+    setSelectedChannelId(channelId);
+    setSelectedVideoId("");
+    try {
+      await setActiveRequest({ data: { youtubeChannelId: channelId } });
+      await refresh();
+    } catch {
+      // non-fatal, UI already switched
+    }
+  };
+
+  const linkToStudioChannel = async (youtubeChannelId: string, studioChannelId: string) => {
     setBusy(true);
     try {
-      await disconnectRequest();
+      await linkStudioRequest({
+        data: {
+          youtubeChannelId,
+          studioChannelId: studioChannelId || null,
+        },
+      });
       await refresh();
-      setNotice("YouTube channel disconnected.");
+      setNotice("Linked YouTube channel to Studio niche.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not link channel.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async (youtubeChannelId: string, title: string) => {
+    if (!window.confirm(`Disconnect "${title}"? You can reconnect it anytime.`)) return;
+    setBusy(true);
+    try {
+      await disconnectRequest({ data: { youtubeChannelId } });
+      if (selectedChannelId === youtubeChannelId) {
+        setSelectedChannelId(undefined);
+      }
+      await refresh();
+      setNotice(`Disconnected "${title}".`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not disconnect YouTube.");
     } finally {
@@ -455,7 +545,9 @@ export function YoutubeConnectionSection() {
       return;
     }
     setBusy(true);
-    setNotice("Uploading video to YouTube. Keep this page open until it finishes.");
+    setNotice(
+      `Uploading video to ${activeConnection?.channelTitle ?? "YouTube"}. Keep this page open until it finishes.`,
+    );
     try {
       const { data: sessionData, error } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
@@ -469,6 +561,7 @@ export function YoutubeConnectionSection() {
           .filter(Boolean)
           .slice(0, 30),
         privacyStatus: uploadPrivacy,
+        youtubeChannelId: activeChannelId,
       };
       const response = await fetch("/api/youtube/upload", {
         method: "POST",
@@ -486,13 +579,13 @@ export function YoutubeConnectionSection() {
       };
       if (!response.ok) throw new Error(result.error ?? "YouTube upload failed.");
       setNotice(
-        `Uploaded "${result.video?.snippet?.title ?? metadata.title}" as ${uploadPrivacy}.`,
+        `Uploaded "${result.video?.snippet?.title ?? metadata.title}" to ${activeConnection?.channelTitle ?? "YouTube"} as ${uploadPrivacy}.`,
       );
       setUploadFile(null);
       setUploadTitle("");
       setUploadDescription("");
       setUploadTags("");
-      await queryClient.invalidateQueries({ queryKey: ["youtube-dashboard"] });
+      await queryClient.invalidateQueries({ queryKey: ["youtube-dashboard", activeChannelId] });
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "YouTube upload failed.");
     } finally {
@@ -509,12 +602,13 @@ export function YoutubeConnectionSection() {
           title: playlistTitle.trim(),
           description: playlistDescription,
           privacyStatus: "private",
+          youtubeChannelId: activeChannelId,
         },
       });
       setPlaylistTitle("");
       setPlaylistDescription("");
       setNotice("Private playlist created.");
-      await queryClient.invalidateQueries({ queryKey: ["youtube-dashboard"] });
+      await queryClient.invalidateQueries({ queryKey: ["youtube-dashboard", activeChannelId] });
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not create playlist.");
     } finally {
@@ -525,10 +619,14 @@ export function YoutubeConnectionSection() {
   const replyToComment = async (parentId: string) => {
     setBusy(true);
     try {
-      await replyRequest({ data: { parentId, text: replyText.trim() } });
+      await replyRequest({
+        data: { parentId, text: replyText.trim(), youtubeChannelId: activeChannelId },
+      });
       setReplyText("");
       setNotice("Reply posted.");
-      await queryClient.invalidateQueries({ queryKey: ["youtube-comments", selectedVideoId] });
+      await queryClient.invalidateQueries({
+        queryKey: ["youtube-comments", activeChannelId, selectedVideoId],
+      });
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not post reply.");
     } finally {
@@ -548,9 +646,13 @@ export function YoutubeConnectionSection() {
     }
     setBusy(true);
     try {
-      await moderateRequest({ data: { commentId, moderationStatus } });
+      await moderateRequest({
+        data: { commentId, moderationStatus, youtubeChannelId: activeChannelId },
+      });
       setNotice("Comment moderation updated.");
-      await queryClient.invalidateQueries({ queryKey: ["youtube-comments", selectedVideoId] });
+      await queryClient.invalidateQueries({
+        queryKey: ["youtube-comments", activeChannelId, selectedVideoId],
+      });
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not update comment moderation.");
     } finally {
@@ -559,88 +661,155 @@ export function YoutubeConnectionSection() {
   };
 
   return (
-    <section className="grid gap-4 rounded-xl border border-border bg-card p-5">
+    <section className="grid gap-5 rounded-xl border border-border bg-card p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-            <Youtube className="h-4 w-4 text-red-500" /> YouTube channel
+            <Youtube className="h-4 w-4 text-red-500" /> Connected YouTube Accounts (
+            {connections.length})
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Connect your channel to read videos and analytics, upload videos, manage playlists, and
-            handle comments.
+            Authorize multiple official Google/YouTube channels, pair each with a Studio niche, and
+            switch channels anytime to publish or analyze.
           </p>
         </div>
-        {connected && (
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={busy || dashboardQuery.isFetching}
-            onClick={() => void dashboardQuery.refetch()}
-            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+            disabled={busy}
+            onClick={() => void connect()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh channel data
+            <Plus className="h-3.5 w-3.5" />
+            {connected ? "Connect another channel" : "Connect YouTube channel"}
           </button>
-        )}
+
+          {connected && (
+            <button
+              type="button"
+              disabled={busy || dashboardQuery.isFetching}
+              onClick={() => void dashboardQuery.refetch()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh data
+            </button>
+          )}
+        </div>
       </div>
 
       {statusQuery.isLoading ? (
-        <p className="text-sm text-muted-foreground">Checking YouTube connection…</p>
+        <p className="text-sm text-muted-foreground">Checking connected YouTube channels…</p>
       ) : !connected ? (
-        <div className="grid gap-2">
+        <div className="grid gap-2 rounded-lg border border-dashed border-border p-5">
           {statusQuery.isError && (
             <p className="text-sm text-destructive">{statusQuery.error.message}</p>
           )}
           {youtubeConfigMissing && (
             <p className="max-w-2xl text-xs text-muted-foreground">
-              Add the missing settings to the server-side .env file and restart the dev server.
-              Obtain the OAuth client ID and secret from Google Cloud; never expose secrets to the
-              browser. For deployment, add them to the server&apos;s secret settings.
+              Add the missing OAuth settings (<code>YOUTUBE_CLIENT_ID</code>,{" "}
+              <code>YOUTUBE_CLIENT_SECRET</code>, <code>YOUTUBE_REDIRECT_URI</code>,{" "}
+              <code>YOUTUBE_TOKEN_ENCRYPTION_KEY</code>, <code>YOUTUBE_OAUTH_STATE_SECRET</code>) to
+              the server-side <code>.env</code> file and restart the dev server.
             </p>
           )}
           <p className="text-xs text-muted-foreground">
-            Google will request permission to read channel videos, playlists, comments, and
-            analytics, and to upload or manage channel content.
+            Google will let you select which YouTube channel or Brand Account to authorize. Repeat
+            to connect as many channels as you manage.
           </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void connect()}
-            className="w-fit rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50"
-          >
-            {busy ? "Starting…" : "Connect official YouTube channel"}
-          </button>
         </div>
       ) : (
         <div className="grid gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
-            <div className="flex items-center gap-3">
-              {connectedStatus.thumbnailUrl && (
-                <img src={connectedStatus.thumbnailUrl} alt="" className="h-10 w-10 rounded-full" />
-              )}
-              <div>
-                <p className="font-semibold">{connectedStatus.channelTitle}</p>
-                <a
-                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
-                  href={`https://www.youtube.com/channel/${connectedStatus.channelId}`}
-                  target="_blank"
-                  rel="noreferrer"
+          {/* Connected Channels Switcher Cards */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {connections.map((conn) => {
+              const isSelected = conn.channelId === activeChannelId;
+              return (
+                <div
+                  key={conn.channelId}
+                  className={`flex flex-col justify-between gap-3 rounded-lg border p-3.5 transition-colors ${
+                    isSelected
+                      ? "border-foreground bg-accent/30 shadow-sm"
+                      : "border-border bg-background/60 hover:border-foreground/50"
+                  }`}
                 >
-                  Open connected channel <ExternalLink className="h-3 w-3" />
-                </a>
-              </div>
-              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-            </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void disconnect()}
-              className="rounded-md border border-border px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
-            >
-              Disconnect
-            </button>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void switchChannel(conn.channelId)}
+                      className="flex items-center gap-2.5 text-left"
+                    >
+                      {conn.thumbnailUrl ? (
+                        <img
+                          src={conn.thumbnailUrl}
+                          alt=""
+                          className="h-9 w-9 rounded-full border border-border"
+                        />
+                      ) : (
+                        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-red-500/15 text-red-500">
+                          <Youtube className="h-4 w-4" />
+                        </div>
+                      )}
+                      <div>
+                        <p className="text-sm font-semibold leading-tight flex items-center gap-1.5">
+                          {conn.channelTitle}
+                          {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {conn.customUrl || conn.channelId}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <a
+                        href={`https://www.youtube.com/channel/${conn.channelId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                        title="Open on YouTube"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void disconnect(conn.channelId, conn.channelTitle)}
+                        className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        title="Disconnect channel"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 border-t border-border/60 pt-2">
+                    <Link2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <select
+                      aria-label={`Studio niche for ${conn.channelTitle}`}
+                      value={conn.linkedStudioChannelId ?? ""}
+                      disabled={busy}
+                      onChange={(e) => void linkToStudioChannel(conn.channelId, e.target.value)}
+                      className="w-full rounded border border-border bg-background px-2 py-1 text-[11px]"
+                    >
+                      <option value="">Link to Studio Channel / Niche…</option>
+                      {studioChannels.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.name} ({sc.niche ?? "General"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {dashboardQuery.isLoading && (
-            <p className="text-sm text-muted-foreground">Loading channel data…</p>
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading data for{" "}
+              {activeConnection?.channelTitle}…
+            </p>
           )}
           {dashboardQuery.isError && (
             <p className="text-sm text-destructive">{dashboardQuery.error.message}</p>
@@ -663,7 +832,9 @@ export function YoutubeConnectionSection() {
               </div>
 
               <div className="grid gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider">Upload a video</h3>
+                <h3 className="text-xs font-semibold uppercase tracking-wider">
+                  Upload a video to {dashboard.channel.title}
+                </h3>
                 <form
                   onSubmit={(event) => void uploadVideo(event)}
                   className="grid gap-3 rounded-lg border border-border p-3"
@@ -719,7 +890,7 @@ export function YoutubeConnectionSection() {
                       ) : (
                         <Upload className="h-3.5 w-3.5" />
                       )}
-                      Upload to YouTube
+                      Upload to {dashboard.channel.title}
                     </button>
                   </div>
                   <p className="text-xs text-muted-foreground">
@@ -738,6 +909,7 @@ export function YoutubeConnectionSection() {
                       key={video.id}
                       video={video}
                       playlists={dashboard.playlists}
+                      {...(activeChannelId !== undefined ? { youtubeChannelId: activeChannelId } : {})}
                       onSaved={() => {
                         setNotice("Video details updated.");
                         void dashboardQuery.refetch();
@@ -787,6 +959,7 @@ export function YoutubeConnectionSection() {
                   <YoutubePlaylistEditor
                     key={playlist.id}
                     playlist={playlist}
+                    {...(activeChannelId !== undefined ? { youtubeChannelId: activeChannelId } : {})}
                     onSaved={() => {
                       setNotice("Playlist updated.");
                       void dashboardQuery.refetch();

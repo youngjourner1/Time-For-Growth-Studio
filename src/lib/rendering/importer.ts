@@ -5,16 +5,49 @@ import {
   type Timeline,
   type TimelineScene,
   type RenderSettings,
+  type CaptionWord,
   createDefaultSettings,
   validateTimeline,
 } from "./timeline";
 import { probeAudio, alignScenesToVoiceover } from "./audio";
+import { inferRenderFinish } from "../visual-styles";
+
+/**
+ * Splits a scene's narration into crisp 3-5 word kinetic caption chunks
+ * spaced proportionally over the scene's local duration (0 .. durationSeconds).
+ */
+export function splitNarrationIntoCaptionChunks(
+  text: string,
+  durationSeconds: number,
+  maxWordsPerChunk = 4,
+): CaptionWord[] {
+  const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  if (!words.length || durationSeconds <= 0) return [];
+
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += maxWordsPerChunk) {
+    chunks.push(words.slice(i, i + maxWordsPerChunk).join(" "));
+  }
+
+  const totalChars = chunks.reduce((sum, c) => sum + Math.max(4, c.length), 0);
+  let cursor = 0;
+  return chunks.map((chunk, idx) => {
+    const share = Math.max(4, chunk.length) / totalChars;
+    const isLast = idx === chunks.length - 1;
+    const len = isLast ? Math.max(0.2, durationSeconds - cursor) : Math.max(0.35, durationSeconds * share);
+    const start = Math.round(cursor * 100) / 100;
+    const end = isLast ? Math.round(durationSeconds * 100) / 100 : Math.round((cursor + len) * 100) / 100;
+    cursor = end;
+    return { word: chunk, start, end };
+  });
+}
 
 export type ProjectBundleInput = {
   project: {
     id: string;
     title: string;
     duration_minutes?: number | undefined;
+    visual_style?: string | null | undefined;
     pipeline?: Record<string, unknown> | undefined;
   };
   script?: { body?: string } | undefined;
@@ -104,7 +137,12 @@ export async function buildTimelineFromBundle({
   const project = bundle.project;
   const isShort = (project.pipeline as any)?.type === "standalone_short";
   const defaultSettings = createDefaultSettings(isShort ? "9:16" : "16:9");
-  const settings: RenderSettings = { ...defaultSettings, ...(settingsOverride ?? {}) };
+  const inferredFinish = inferRenderFinish(project.visual_style);
+  const settings: RenderSettings = {
+    ...defaultSettings,
+    visual_finish: inferredFinish,
+    ...(settingsOverride ?? {}),
+  };
 
   let totalDuration = 0;
   let voiceoverDuration: number | null = null;
@@ -215,6 +253,8 @@ export async function buildTimelineFromBundle({
     if (cameraRaw.includes("out")) cameraMotion = "zoom_out";
     else if (cameraRaw.includes("left")) cameraMotion = "pan_left";
     else if (cameraRaw.includes("right")) cameraMotion = "pan_right";
+    else if (cameraRaw.includes("up")) cameraMotion = "pan_up";
+    else if (cameraRaw.includes("down")) cameraMotion = "pan_down";
     else if (cameraRaw.includes("static")) cameraMotion = "static";
     else if (i % 2 === 1) cameraMotion = "zoom_out";
 
@@ -223,6 +263,9 @@ export async function buildTimelineFromBundle({
       (c) => (c.start >= ts.start_seconds && c.start < ts.end_seconds) || c.index === sceneNum,
     );
     const captionText = matchingCaption?.text || ts.narration;
+    const captionWords = captionText
+      ? splitNarrationIntoCaptionChunks(captionText, ts.duration_seconds, isShort ? 3 : 5)
+      : undefined;
 
     const assetHash = matchedImage ? await getFileHash(matchedImage) : "";
 
@@ -239,6 +282,7 @@ export async function buildTimelineFromBundle({
       transition: i === 0 ? "cut" : "crossfade",
       transition_duration_seconds: 0.5,
       caption_text: captionText,
+      caption_words: captionWords,
       motion_graphic_text: motionGraphics?.[sceneNum],
       asset_hash: assetHash,
     });

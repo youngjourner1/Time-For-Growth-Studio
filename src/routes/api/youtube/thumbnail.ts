@@ -28,11 +28,18 @@ export const Route = createFileRoute("/api/youtube/thumbnail")({
           return jsonError("Session is invalid or expired. Please sign in again.", 401);
         }
 
-        const videoId = new URL(request.url).searchParams.get("videoId");
+        const reqUrl = new URL(request.url);
+        const videoId = reqUrl.searchParams.get("videoId");
+        const youtubeChannelId = reqUrl.searchParams.get("youtubeChannelId") || undefined;
         if (!videoId || videoId.length > 64) return jsonError("A valid video ID is required.", 400);
         try {
           const { streamYoutubeThumbnailUpload } = await import("@/lib/youtube.server");
-          const result = await streamYoutubeThumbnailUpload(userId, videoId, request);
+          const result = await streamYoutubeThumbnailUpload(
+            userId,
+            videoId,
+            request,
+            youtubeChannelId,
+          );
           return Response.json({ ok: true, result }, { headers: { "Cache-Control": "no-store" } });
         } catch (error) {
           const message =

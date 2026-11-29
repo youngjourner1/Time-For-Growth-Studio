@@ -17,6 +17,15 @@ export type CameraMotion = z.infer<typeof CameraMotionSchema>;
 export const TransitionTypeSchema = z.enum(["cut", "fade", "crossfade"]);
 export type TransitionType = z.infer<typeof TransitionTypeSchema>;
 
+export const VisualFinishSchema = z.enum([
+  "standard",
+  "minimal_crisp",
+  "warm_paper",
+  "retro_tv",
+  "survival_noir",
+]);
+export type VisualFinish = z.infer<typeof VisualFinishSchema>;
+
 export const CaptionWordSchema = z.object({
   word: z.string(),
   start: z.number(),
@@ -62,8 +71,11 @@ export const RenderSettingsSchema = z.object({
   fps: z.number().int().positive().default(30),
   aspect_ratio: AspectRatioSchema.default("16:9"),
   burn_captions: z.boolean().default(true),
+  kinetic_captions: z.boolean().default(true),
   audio_polish: z.boolean().default(false),
   visual_polish: z.boolean().default(false),
+  visual_finish: VisualFinishSchema.default("standard"),
+  auto_sfx: z.boolean().default(false),
   ai_motion_graphics: z.boolean().default(false),
   video_bitrate: z.string().default("6M"),
   audio_bitrate: z.string().default("192k"),
@@ -90,55 +102,25 @@ export const TimelineSchema = z.object({
 export type Timeline = z.infer<typeof TimelineSchema>;
 
 export function createDefaultSettings(aspectRatio: AspectRatio = "16:9"): RenderSettings {
-  if (aspectRatio === "9:16") {
-    return {
-      width: 1080,
-      height: 1920,
-      fps: 30,
-      aspect_ratio: "9:16",
-      burn_captions: true,
-      audio_polish: false,
-      visual_polish: false,
-      ai_motion_graphics: false,
-      video_bitrate: "6M",
-      audio_bitrate: "192k",
-      video_codec: "libx264",
-      audio_codec: "aac",
-      quality_preset: "fast",
-    };
-  }
-  if (aspectRatio === "1:1") {
-    return {
-      width: 1080,
-      height: 1080,
-      fps: 30,
-      aspect_ratio: "1:1",
-      burn_captions: true,
-      audio_polish: false,
-      visual_polish: false,
-      ai_motion_graphics: false,
-      video_bitrate: "5M",
-      audio_bitrate: "192k",
-      video_codec: "libx264",
-      audio_codec: "aac",
-      quality_preset: "fast",
-    };
-  }
-  return {
-    width: 1920,
-    height: 1080,
+  const base: RenderSettings = {
+    width: aspectRatio === "9:16" ? 1080 : aspectRatio === "1:1" ? 1080 : 1920,
+    height: aspectRatio === "9:16" ? 1920 : 1080,
     fps: 30,
-    aspect_ratio: "16:9",
+    aspect_ratio: aspectRatio,
     burn_captions: true,
+    kinetic_captions: true,
     audio_polish: false,
     visual_polish: false,
+    visual_finish: "standard",
+    auto_sfx: false,
     ai_motion_graphics: false,
-    video_bitrate: "6M",
+    video_bitrate: aspectRatio === "1:1" ? "5M" : "6M",
     audio_bitrate: "192k",
     video_codec: "libx264",
     audio_codec: "aac",
     quality_preset: "fast",
   };
+  return base;
 }
 
 export function validateTimeline(timeline: unknown): { success: true; data: Timeline } | { success: false; errors: string[] } {

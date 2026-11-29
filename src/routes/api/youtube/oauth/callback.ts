@@ -15,8 +15,9 @@ export const Route = createFileRoute("/api/youtube/oauth/callback")({
             headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" },
           });
         }
-        const settingsUrl = new URL("/settings", new URL(configuredRedirectUri).origin);
-        settingsUrl.searchParams.set("youtube", "error");
+        const redirectOrigin = new URL(configuredRedirectUri).origin;
+        const targetUrl = new URL("/youtube", redirectOrigin);
+        targetUrl.searchParams.set("youtube", "error");
         const nonce =
           (request.headers.get("cookie") ?? "")
             .split(";")
@@ -33,11 +34,11 @@ export const Route = createFileRoute("/api/youtube/oauth/callback")({
         ].join("; ");
 
         if (providerError || !code || !state || !nonce) {
-          settingsUrl.searchParams.set("reason", "authorization");
+          targetUrl.searchParams.set("reason", "authorization");
           return new Response(null, {
             status: 303,
             headers: {
-              Location: settingsUrl.toString(),
+              Location: targetUrl.toString(),
               "Cache-Control": "no-store",
               "X-Robots-Tag": "noindex",
               "Set-Cookie": clearCookie,
@@ -47,18 +48,20 @@ export const Route = createFileRoute("/api/youtube/oauth/callback")({
 
         try {
           const { completeYoutubeAuthorization } = await import("@/lib/youtube.server");
-          await completeYoutubeAuthorization(code, state, nonce);
-          settingsUrl.searchParams.set("youtube", "connected");
-          settingsUrl.searchParams.delete("reason");
+          const result = await completeYoutubeAuthorization(code, state, nonce);
+          targetUrl.pathname = result.returnTo || "/youtube";
+          targetUrl.searchParams.set("youtube", "connected");
+          targetUrl.searchParams.set("channelTitle", result.channelTitle);
+          targetUrl.searchParams.delete("reason");
         } catch (error) {
           console.error("[youtube-oauth] Authorization callback failed.", error);
-          settingsUrl.searchParams.set("reason", "connection");
+          targetUrl.searchParams.set("reason", "connection");
         }
 
         return new Response(null, {
           status: 303,
           headers: {
-            Location: settingsUrl.toString(),
+            Location: targetUrl.toString(),
             "Cache-Control": "no-store",
             "X-Robots-Tag": "noindex",
             "Set-Cookie": clearCookie,

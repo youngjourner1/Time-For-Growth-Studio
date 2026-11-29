@@ -30,9 +30,32 @@ export const Route = createFileRoute("/api/youtube/oauth/start")({
         }
 
         try {
+          let studioChannelId: string | undefined;
+          let returnTo: string | undefined;
+          try {
+            const rawText = await request.text();
+            if (rawText.trim()) {
+              const parsed = JSON.parse(rawText) as {
+                studioChannelId?: unknown;
+                returnTo?: unknown;
+              };
+              if (typeof parsed.studioChannelId === "string" && parsed.studioChannelId.trim()) {
+                studioChannelId = parsed.studioChannelId.trim();
+              }
+              if (typeof parsed.returnTo === "string" && parsed.returnTo.trim()) {
+                returnTo = parsed.returnTo.trim();
+              }
+            }
+          } catch {
+            // Optional JSON body
+          }
+
           const nonce = randomBytes(32).toString("base64url");
           const { createYoutubeAuthorizationUrl } = await import("@/lib/youtube.server");
-          const authorizationUrl = createYoutubeAuthorizationUrl(userId, nonce);
+          const authorizationUrl = createYoutubeAuthorizationUrl(userId, nonce, {
+            ...(studioChannelId !== undefined ? { studioChannelId } : {}),
+            ...(returnTo !== undefined ? { returnTo } : {}),
+          });
           const secure = process.env["YOUTUBE_REDIRECT_URI"]?.startsWith("https://") === true;
           const cookie = [
             `youtube_oauth_nonce=${nonce}`,

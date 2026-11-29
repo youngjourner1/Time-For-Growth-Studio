@@ -146,6 +146,11 @@ export function RenderVideoTab({
   const [audioPolish, setAudioPolish] = useState(true);
   const [visualPolish, setVisualPolish] = useState(true);
   const [aiMotionGraphics, setAiMotionGraphics] = useState(false);
+  const [kineticCaptions, setKineticCaptions] = useState(true);
+  const [autoSfx, setAutoSfx] = useState(false);
+  const [visualFinish, setVisualFinish] = useState<
+    "standard" | "minimal_crisp" | "warm_paper" | "retro_tv" | "survival_noir"
+  >("standard");
 
   // Job and rendering execution state
   const [activeJob, setActiveJob] = useState<RenderJob | null>(null);
@@ -607,6 +612,9 @@ export function RenderVideoTab({
       formData.append("audioPolish", String(audioPolish));
       formData.append("visualPolish", String(visualPolish));
       formData.append("aiMotionGraphics", String(aiMotionGraphics));
+      formData.append("kineticCaptions", String(kineticCaptions));
+      formData.append("autoSfx", String(autoSfx));
+      formData.append("visualFinish", visualFinish);
       formData.append("scene_count", String(editableScenes.length));
 
       if (voiceoverFile) {
@@ -1075,6 +1083,59 @@ export function RenderVideoTab({
                   </span>
                 </span>
               </label>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={kineticCaptions}
+                  onChange={(event) => setKineticCaptions(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                />
+                <span>
+                  <span className="font-semibold">Kinetic captions (word-pop animation)</span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    Each caption word pops in on cue with the narration for a dynamic, engaging look.
+                    Only visible when Burn Captions is on.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={autoSfx}
+                  onChange={(event) => setAutoSfx(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                />
+                <span>
+                  <span className="font-semibold">Auto procedural SFX</span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    Synthesizes subtle hook and whoosh sound effects using FFmpeg — no external audio
+                    files needed.
+                  </span>
+                </span>
+              </label>
+              <div className="flex items-center gap-3 pt-1">
+                <label className="text-xs font-semibold shrink-0">Visual Finish</label>
+                <select
+                  value={visualFinish}
+                  onChange={(e) =>
+                    setVisualFinish(
+                      e.target.value as
+                        | "standard"
+                        | "minimal_crisp"
+                        | "warm_paper"
+                        | "retro_tv"
+                        | "survival_noir",
+                    )
+                  }
+                  className="rounded-md border border-border bg-background px-2 py-1 text-xs flex-1"
+                >
+                  <option value="standard">Standard (no extra filter)</option>
+                  <option value="minimal_crisp">Minimal Crisp (sharp, slightly desaturated)</option>
+                  <option value="warm_paper">Warm Paper (film-like, golden tones)</option>
+                  <option value="retro_tv">Retro TV (scanlines + vignette)</option>
+                  <option value="survival_noir">Survival Noir (high contrast, dark vignette)</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>

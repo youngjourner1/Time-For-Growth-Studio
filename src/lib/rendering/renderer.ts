@@ -3,8 +3,8 @@ import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
-import type { Timeline, TimelineScene } from "./timeline";
-import { mixAudioTracks } from "./audio";
+import type { Timeline, TimelineScene, VisualFinish } from "./timeline";
+import { generateProceduralSfxFiles, mixAudioTracks } from "./audio";
 
 const execFileAsync = promisify(execFile);
 
@@ -25,19 +25,43 @@ export function getSceneCacheKey(
   height: number,
   fps: number,
   visualPolish = false,
+  visualFinish: VisualFinish = "standard",
+  kineticCaptions = true,
 ): string {
   const payload = {
     image_hash: scene.asset_hash || scene.image_path,
     duration: scene.duration_seconds,
     camera_motion: scene.camera_motion,
     caption: scene.caption_text,
+    caption_words: kineticCaptions ? scene.caption_words : undefined,
     motion_graphic: scene.motion_graphic_text,
     visual_polish: visualPolish,
+    visual_finish: visualFinish,
+    kinetic_captions: kineticCaptions,
     width,
     height,
     fps,
   };
   return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+}
+
+/**
+ * Maps a visual finish preset into safe FFmpeg filter steps.
+ */
+export function buildVisualFinishFilter(visualFinish: VisualFinish, visualPolish: boolean): string {
+  const filters: string[] = [];
+  if (visualFinish === "minimal_crisp") {
+    filters.push("eq=contrast=1.08:saturation=0.95", "unsharp=5:5:0.35:3:3:0.0");
+  } else if (visualFinish === "warm_paper") {
+    filters.push("eq=contrast=1.03:saturation=1.06", "colorbalance=rs=0.04:gs=0.02:bs=-0.03");
+  } else if (visualFinish === "retro_tv") {
+    filters.push("eq=contrast=1.08:saturation=0.92", "drawgrid=w=0:h=4:t=1:c=black@0.20", "vignette=PI/5");
+  } else if (visualFinish === "survival_noir") {
+    filters.push("eq=contrast=1.14:brightness=-0.03:saturation=0.78", "vignette=PI/4");
+  } else if (visualPolish) {
+    filters.push("eq=contrast=1.04:saturation=1.06", "unsharp=5:5:0.25:3:3:0.0");
+  }
+  return filters.length ? `,${filters.join(",")}` : "";
 }
 
 /**
@@ -64,7 +88,9 @@ export async function renderSceneChunk({
   fps,
   cacheDir,
   burnCaptions,
+  kineticCaptions = true,
   visualPolish = false,
+  visualFinish = "standard",
 }: {
   scene: TimelineScene;
   width: number;
@@ -72,10 +98,20 @@ export async function renderSceneChunk({
   fps: number;
   cacheDir: string;
   burnCaptions: boolean;
+  kineticCaptions?: boolean;
   visualPolish?: boolean;
+  visualFinish?: VisualFinish;
 }): Promise<string> {
   await fs.mkdir(cacheDir, { recursive: true });
-  const cacheKey = getSceneCacheKey(scene, width, height, fps, visualPolish);
+  const cacheKey = getSceneCacheKey(
+    scene,
+    width,
+    height,
+    fps,
+    visualPolish,
+    visualFinish,
+    kineticCaptions,
+  );
   const chunkPath = path.join(cacheDir, `chunk_${cacheKey}.mp4`);
 
   // Check cache
@@ -101,6 +137,10 @@ export async function renderSceneChunk({
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),(iw-iw/zoom),max(0,x-2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
   } else if (scene.camera_motion === "pan_right") {
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),0,min(iw-iw/zoom,x+2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
+  } else if (scene.camera_motion === "pan_up") {
+    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),(ih-ih/zoom),max(0,y-2))':fps=${fps}`;
+  } else if (scene.camera_motion === "pan_down") {
+    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),0,min(ih-ih/zoom,y+2))':fps=${fps}`;
   } else {
     // Static framing
     motionFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
@@ -110,20 +150,32 @@ export async function renderSceneChunk({
   const preW = Math.round((width * 1.3) / 2) * 2;
   const preH = Math.round((height * 1.3) / 2) * 2;
   const preScale = `scale=${preW}:${preH}:force_original_aspect_ratio=increase,crop=${preW}:${preH}`;
-  let filterChain = `${preScale},${motionFilter}${
-    visualPolish ? ",eq=contrast=1.04:saturation=1.06,unsharp=5:5:0.25:3:3:0.0" : ""
-  },format=yuv420p`;
+  const finishFilter = buildVisualFinishFilter(visualFinish, visualPolish);
+  let filterChain = `${preScale},${motionFilter}${finishFilter},format=yuv420p`;
 
-  // Add drawtext captions if enabled and caption text exists
+  // Add kinetic timed caption chunks or single drawtext captions
   const isPortrait = height > width;
-  if (burnCaptions && scene.caption_text?.trim()) {
-    const escapedText = escapeDrawText(scene.caption_text.trim());
-    const fontSize = isPortrait ? Math.round(width * 0.045) : Math.round(height * 0.042);
-    const bottomMargin = isPortrait ? Math.round(height * 0.16) : Math.round(height * 0.08);
+  if (burnCaptions) {
     const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
+    const fontSize = isPortrait ? Math.round(width * 0.052) : Math.round(height * 0.044);
+    const bottomMargin = isPortrait ? Math.round(height * 0.17) : Math.round(height * 0.08);
+    const chunks = kineticCaptions && scene.caption_words?.length ? scene.caption_words : null;
 
-    const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
-    filterChain += `,${drawTextFilter}`;
+    if (chunks && chunks.length > 0) {
+      for (const chunk of chunks) {
+        const chunkText = chunk.word.trim();
+        if (!chunkText) continue;
+        const escapedChunk = escapeDrawText(chunkText);
+        const startT = Math.max(0, chunk.start).toFixed(2);
+        const endT = Math.max(chunk.start + 0.15, chunk.end).toFixed(2);
+        const popScale = `if(lt(t-${startT},0.12),${Math.round(fontSize * 0.92)}+${Math.round(fontSize * 0.08)}*((t-${startT})/0.12),${fontSize})`;
+        filterChain += `,drawtext=${fontPrefix}text='${escapedChunk}':fontcolor=white:bordercolor=black:borderw=4:fontsize='${popScale}':x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.52:boxborderw=10:enable='between(t,${startT},${endT})'`;
+      }
+    } else if (scene.caption_text?.trim()) {
+      const escapedText = escapeDrawText(scene.caption_text.trim());
+      const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
+      filterChain += `,${drawTextFilter}`;
+    }
   }
 
   if (scene.motion_graphic_text?.trim()) {
@@ -232,7 +284,9 @@ export async function renderTimeline({
       fps,
       cacheDir,
       burnCaptions: burn_captions,
+      kineticCaptions: timeline.settings.kinetic_captions,
       visualPolish: timeline.settings.visual_polish,
+      visualFinish: timeline.settings.visual_finish,
     });
     chunkPaths.push(chunk);
   }
@@ -242,23 +296,52 @@ export async function renderTimeline({
   const concatContent = chunkPaths.map((p) => `file '${p.replace(/\\/g, "/")}'`).join("\n");
   await fs.writeFile(concatListPath, concatContent, "utf8");
 
-  // Mix audio if voiceover or music tracks exist
+  // Mix audio if voiceover, music, or SFX tracks exist
   onProgress?.({
     stage: "mixing_audio",
     percent: 80,
-    message: "Processing audio tracks and volume levels...",
+    message: "Processing audio tracks, ducking music, and mixing SFX...",
   });
 
   const voiceoverTrack = timeline.audio_tracks.find((t) => t.type === "voiceover");
   const musicTrack = timeline.audio_tracks.find((t) => t.type === "music");
+  let sfxTracks = timeline.audio_tracks
+    .filter((t) => t.type === "sfx" && Boolean(t.file_path))
+    .map((t) => ({
+      file_path: t.file_path,
+      start_time_seconds: t.start_time_seconds,
+      volume: t.volume,
+    }));
+
+  if (timeline.settings.auto_sfx && sfxTracks.length === 0 && scenes.length > 0) {
+    try {
+      const { hookPopPath, whooshPath } = await generateProceduralSfxFiles(
+        path.join(cacheDir, "sfx"),
+      );
+      sfxTracks.push({ file_path: hookPopPath, start_time_seconds: 0.05, volume: 0.3 });
+      // Add subtle transition whooshes at scene boundaries (capped for clean mix)
+      const stride = Math.max(1, Math.ceil(scenes.length / 10));
+      for (let idx = 1; idx < scenes.length; idx += stride) {
+        const s = scenes[idx]!;
+        sfxTracks.push({
+          file_path: whooshPath,
+          start_time_seconds: Math.max(0.2, s.start_seconds - 0.15),
+          volume: 0.24,
+        });
+      }
+    } catch (sfxErr) {
+      console.warn("[renderTimeline] Could not synthesize procedural SFX:", sfxErr);
+    }
+  }
 
   let finalAudioPath: string | null = null;
-  if (voiceoverTrack?.file_path || musicTrack?.file_path) {
+  if (voiceoverTrack?.file_path || musicTrack?.file_path || sfxTracks.length > 0) {
     const mixedAudioOut = path.join(cacheDir, "mixed_audio.aac");
     finalAudioPath = await mixAudioTracks({
       voiceoverPath: voiceoverTrack?.file_path,
       musicPath: musicTrack?.file_path,
       musicVolume: musicTrack?.volume ?? 0.12,
+      sfxTracks,
       outputPath: mixedAudioOut,
       targetDuration: timeline.target_duration_seconds,
       audioPolish: timeline.settings.audio_polish,

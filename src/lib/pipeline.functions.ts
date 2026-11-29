@@ -4,6 +4,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 import { callJson, strArray } from "./ai.server";
+import { findVisualStylePreset } from "./visual-styles";
 
 const ProjectInput = z.object({ projectId: z.string().uuid() });
 const WORDS_PER_SECOND = 2.4;
@@ -41,16 +42,39 @@ export async function loadContext(
   return { project, channel, character: safeCharacter, dna: (channel?.dna ?? {}) as any };
 }
 
+function formatDnaList(val: unknown): string {
+  if (!Array.isArray(val)) return "";
+  return val
+    .map((item) => {
+      if (typeof item === "string") return item.trim();
+      if (item && typeof item === "object" && "name" in item) {
+        const obj = item as { name?: unknown; topics?: unknown };
+        const topics = Array.isArray(obj.topics) ? ` (${obj.topics.join(", ")})` : "";
+        return `${String(obj.name ?? "")}${topics}`.trim();
+      }
+      return String(item ?? "").trim();
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
 export function brand(ctx: Ctx) {
   const d = ctx.dna;
+  const pillars = formatDnaList(d.content_pillars);
+  const tones = formatDnaList(d.tone);
+  const hooks = formatDnaList(Array.isArray(d.hook_formulas) ? d.hook_formulas.slice(0, 4) : []);
+  const rules = formatDnaList(d.content_rules);
+  const banned = formatDnaList(d.banned_topics);
   return [
     `You are part of an AI production team for the YouTube channel "${ctx.channel?.name ?? "this channel"}".`,
     `Niche: ${ctx.channel?.niche ?? "self-improvement"}. Audience: ${d.target_audience ?? "teenagers and young adults"}.`,
-    d.content_pillars ? `Content pillars: ${(d.content_pillars as string[]).join(", ")}.` : "",
-    d.tone ? `Tone: ${(d.tone as string[]).join(", ")}.` : "",
+    pillars ? `Content pillars: ${pillars}.` : "",
+    tones ? `Tone: ${tones}.` : "",
     d.storytelling_style ? `Storytelling style: ${d.storytelling_style}.` : "",
-    d.content_rules ? `Rules: ${(d.content_rules as string[]).join("; ")}.` : "",
-    d.banned_topics ? `Never include: ${(d.banned_topics as string[]).join(", ")}.` : "",
+    d.title_style ? `Title style: ${d.title_style}.` : "",
+    hooks ? `Channel hook formulas: ${hooks}.` : "",
+    rules ? `Rules: ${rules}.` : "",
+    banned ? `Never include: ${banned}.` : "",
     "Write completely original material. Never copy another creator's script, title, thumbnail or wording. Never invent statistics or pretend something is scientifically proven. No clichés, no filler, no keyword stuffing.",
     ctx.project.instructions ? `Extra instructions from the creator: ${ctx.project.instructions}` : "",
   ]
@@ -61,9 +85,16 @@ export function brand(ctx: Ctx) {
 export function visualBrand(ctx: Ctx) {
   const c = ctx.character;
   const spec = (c?.spec ?? {}) as any;
+  const preset = findVisualStylePreset(ctx.dna?.recommended_style_preset);
+  const resolvedVisualStyle =
+    ctx.project.visual_style ||
+    ctx.dna.visual_style ||
+    preset?.promptGuide ||
+    "minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition";
   return [
     brand(ctx),
-    `Visual DNA: ${ctx.project.visual_style || ctx.dna.visual_style || "minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition"}.`,
+    `Visual DNA: ${resolvedVisualStyle}.`,
+    preset ? `Style preset (${preset.name}): ${preset.promptGuide}. Avoid: ${preset.negativePromptAdditions}.` : "",
     c
       ? `Recurring character ${c.name} must stay visually identical in every scene. Canonical look: ${c.canonical_prompt}`
       : "",
