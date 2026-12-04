@@ -53,7 +53,11 @@ export const Route = createFileRoute("/api/youtube/upload")({
 
         try {
           const { streamYoutubeVideoUpload } = await import("@/lib/youtube.server");
-          const video = await streamYoutubeVideoUpload(userId, request, metadata);
+          const { youtubeChannelId, ...uploadDetails } = metadata;
+          const video = await streamYoutubeVideoUpload(userId, request, {
+            ...uploadDetails,
+            ...(youtubeChannelId === undefined ? {} : { youtubeChannelId }),
+          });
           return Response.json({ ok: true, video }, { headers: { "Cache-Control": "no-store" } });
         } catch (error) {
           const message = error instanceof Error ? error.message : "YouTube upload failed.";

@@ -35,6 +35,7 @@ export function getSceneCacheKey(
     caption: scene.caption_text,
     caption_words: kineticCaptions ? scene.caption_words : undefined,
     motion_graphic: scene.motion_graphic_text,
+    motion_graphics_version: 2,
     visual_polish: visualPolish,
     visual_finish: visualFinish,
     kinetic_captions: kineticCaptions,
@@ -180,31 +181,58 @@ export async function renderSceneChunk({
 
   if (scene.motion_graphic_text?.trim()) {
     const escapedText = escapeDrawText(scene.motion_graphic_text.trim());
-    const fontSize = isPortrait ? Math.round(width * 0.038) : Math.round(height * 0.038);
+    const fontSize = isPortrait ? Math.round(width * 0.03) : Math.round(height * 0.032);
     const margin = Math.round(width * 0.055);
     const top = Math.round(height * 0.075);
+    const motionPalette = {
+      standard: { accent: "0x22d3ee", panel: "0x0f172a" },
+      minimal_crisp: { accent: "0x60a5fa", panel: "0x172554" },
+      warm_paper: { accent: "0xfbbf24", panel: "0x422006" },
+      retro_tv: { accent: "0xf472b6", panel: "0x2e1065" },
+      survival_noir: { accent: "0x86efac", panel: "0x052e16" },
+    }[visualFinish];
     const visibleFor = Math.min(4.5, Math.max(1, duration - 0.1));
     const fadeOutStart = Math.max(0, visibleFor - 0.35);
     const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
-    const slideIn = `if(lt(t,0.35),${margin}-(1-t/0.35)*text_w,${margin})`;
+    const slideIn = `if(lt(t,0.35),${margin}-(1-t/0.35)*(text_w+${margin}),${margin})`;
     const alpha =
       `if(lt(t,0.35),t/0.35,if(gt(t,${fadeOutStart.toFixed(2)}),` +
       `(${visibleFor.toFixed(2)}-t)/0.35,1))`;
+    const sceneMarker = String(scene.scene_number).padStart(2, "0");
+    const markerSize = Math.max(12, Math.round(fontSize * 0.42));
+    const accentX = Math.max(0, margin - Math.round(fontSize * 0.35));
+    const accentY = top + Math.round(fontSize * 0.1);
+    const accentHeight = Math.round(fontSize * 1.15);
+    const accent = [
+      `drawbox=x=${accentX}:y=${accentY}:w=5:h=${accentHeight}`,
+      `color=${motionPalette.accent}@0.95`,
+      "t=fill",
+      `enable='between(t,0.1,${visibleFor.toFixed(2)})'`,
+    ].join(":");
+    const marker = [
+      `drawtext=${fontPrefix}text='${sceneMarker}'`,
+      `fontcolor=${motionPalette.accent}`,
+      `fontsize=${markerSize}`,
+      `x='w-text_w-${margin}'`,
+      `y=${top}`,
+      `alpha='${alpha}'`,
+      `enable='between(t,0.1,${visibleFor.toFixed(2)})'`,
+    ].join(":");
     const graphicFilter = [
       `drawtext=${fontPrefix}text='${escapedText}'`,
       "fontcolor=white",
-      "bordercolor=black",
-      "borderw=1",
+      "bordercolor=black@0.45",
+      "borderw=2",
       `fontsize=${fontSize}`,
       `x='${slideIn}'`,
       `y=${top}`,
       "box=1",
-      "boxcolor=0x172554@0.88",
-      "boxborderw=18",
+      `boxcolor=${motionPalette.panel}@0.82`,
+      "boxborderw=14",
       `alpha='${alpha}'`,
       `enable='between(t,0.1,${visibleFor.toFixed(2)})'`,
     ].join(":");
-    filterChain += `,${graphicFilter}`;
+    filterChain += `,${accent},${graphicFilter},${marker}`;
   }
 
   const args = [

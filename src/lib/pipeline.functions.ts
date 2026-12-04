@@ -507,7 +507,9 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
     };
   };
   let usedProvider: { name: string; model: string } | undefined;
-  const cached = await loadCheckpoint(context.supabase, data.projectId, "fact_check", "latest");
+  const cached = data.force
+    ? null
+    : await loadCheckpoint(context.supabase, data.projectId, "fact_check", "latest");
   let claims = cached?.claims as ClaimCheck[] | undefined;
   if (!Array.isArray(claims)) {
     const out = await callJson<{ claims: ClaimCheck[] }>({
@@ -1289,7 +1291,7 @@ ${(script?.body ?? "").slice(0, 6000)}`,
       `${reviewClaims.length} factual claim(s) still need independent source verification; they are not marked as verified.`,
     );
   }
-  if (findings.some((finding) => finding.verdict === "FAIL")) forceAttention = true;
+  if (findings.some((finding) => finding.verdict !== "PASS")) forceAttention = true;
 
   const result: QCOutput = {
     status: forceAttention ? "NEEDS_ATTENTION" : "READY_FOR_CAPCUT",
@@ -1441,6 +1443,8 @@ export async function autoRepairProjectCore({
   success: boolean;
   fixedIssues: string[];
   repairedStages: string[];
+  unresolvedIssues: string[];
+  qualityStatus: string;
   message: string;
 }> {
   const projectId = data.projectId;
@@ -1460,25 +1464,70 @@ export async function autoRepairProjectCore({
     throw new Error("Project not found in your account.");
   }
 
-  const pipeline = { ...((project.pipeline ?? {}) as Record<string, any>) };
-
-  // 2. Clear stuck background locks, failure counters, and stale errors
   const now = new Date();
   const lockedUntil = project.bg_locked_until ? new Date(project.bg_locked_until) : null;
-  const isLockStale = lockedUntil ? lockedUntil < now || project.bg_status === "failed" : false;
+  if (
+    project.bg_status === "running" &&
+    (!lockedUntil || lockedUntil.getTime() > now.getTime())
+  ) {
+    return {
+      success: false,
+      fixedIssues: [],
+      repairedStages: [],
+      unresolvedIssues: [
+        "A production task is still running. Wait for it to finish before repairing this project.",
+      ],
+      qualityStatus: "NOT_CHECKED",
+      message: "No changes were made because production is still running.",
+    };
+  }
 
-  if (project.bg_lock_token || isLockStale || project.bg_status === "failed" || project.bg_error) {
-    await supabase
+  let pipeline = { ...((project.pipeline ?? {}) as Record<string, any>) };
+  const { data: previousQc, error: previousQcError } = await supabase
+    .from("quality_checks")
+    .select("findings")
+    .eq("project_id", projectId)
+    .eq("scope", "final")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (previousQcError) {
+    throw new Error(`Could not load the previous quality report: ${previousQcError.message}`);
+  }
+  const previousFindings = (
+    Array.isArray(previousQc?.findings) ? previousQc.findings : []
+  ).filter(
+    (finding): finding is { area: string; verdict: string } =>
+      typeof finding === "object" &&
+      finding !== null &&
+      !Array.isArray(finding) &&
+      typeof finding["area"] === "string" &&
+      typeof finding["verdict"] === "string",
+  );
+  const needsRefresh = (...areas: string[]) =>
+    previousFindings.some(
+      (finding) =>
+        finding.verdict !== "PASS" &&
+        areas.some((area) => finding.area.toLowerCase().includes(area)),
+    );
+
+  // 2. Clear stale job state only after confirming the project has no live worker.
+  if (project.bg_lock_token || project.bg_status === "failed" || project.bg_error) {
+    const { error: lockResetError } = await supabase
       .from("projects")
       .update({
+        bg_status: "idle",
         bg_locked_until: null,
         bg_lock_token: null,
         bg_error: null,
         bg_attempts: 0,
-        bg_status: project.bg_status === "failed" ? "running" : project.bg_status,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", projectId);
+      .eq("id", projectId)
+      .eq("user_id", context.userId);
+    if (lockResetError) {
+      throw new Error(`Could not clear stale background state: ${lockResetError.message}`);
+    }
     fixedIssues.push("Cleared stale background job locks and reset error counters");
   }
 
@@ -1573,11 +1622,12 @@ export async function autoRepairProjectCore({
   }
 
   // 6. Storyboard / Scenes check, renumbering & continuous timestamp repair
-  const { data: scenes } = await supabase
+  const { data: scenes, error: scenesError } = await supabase
     .from("scenes")
     .select("id,scene_number,narration,duration_seconds,start_seconds,end_seconds,camera,image_prompt")
     .eq("project_id", projectId)
     .order("scene_number");
+  if (scenesError) throw new Error(`Could not load storyboard scenes: ${scenesError.message}`);
 
   if (scenes && scenes.length > 0) {
     let cursor = 0;
@@ -1634,11 +1684,12 @@ export async function autoRepairProjectCore({
   }
 
   // 7. Captions check and auto-generation if missing
-  const { data: captionsRow } = await supabase
+  const { data: captionsRow, error: captionsError } = await supabase
     .from("captions")
     .select("id,srt")
     .eq("project_id", projectId)
     .maybeSingle();
+  if (captionsError) throw new Error(`Could not load captions: ${captionsError.message}`);
 
   if ((!captionsRow || !captionsRow.srt?.trim()) && scenes && scenes.length > 0) {
     const { data: updatedScenes } = await supabase
@@ -1684,11 +1735,12 @@ export async function autoRepairProjectCore({
   }
 
   // 8. YouTube metadata check
-  const { data: metadataRow } = await supabase
+  const { data: metadataRow, error: metadataError } = await supabase
     .from("metadata")
     .select("id,selected_title,description")
     .eq("project_id", projectId)
     .maybeSingle();
+  if (metadataError) throw new Error(`Could not load YouTube metadata: ${metadataError.message}`);
 
   if ((metadataRow?.selected_title?.trim() || metadataRow?.description?.trim()) && !pipeline["metadata"]) {
     pipeline["metadata"] = "done";
@@ -1697,12 +1749,15 @@ export async function autoRepairProjectCore({
   }
 
   // 9. Shorts check
-  const { data: shortsCheckpoint } = await supabase
+  const { data: shortsCheckpoint, error: shortsCheckpointError } = await supabase
     .from("production_checkpoints")
     .select("checkpoint_key, payload")
     .eq("project_id", projectId)
     .eq("stage", "shorts")
     .maybeSingle();
+  if (shortsCheckpointError) {
+    throw new Error(`Could not load the short-form checkpoint: ${shortsCheckpointError.message}`);
+  }
 
   const hasShortsInPipeline = Boolean(
     Array.isArray(pipeline["shorts"]?.["shorts"]) && pipeline["shorts"]["shorts"].length > 0,
@@ -1715,33 +1770,311 @@ export async function autoRepairProjectCore({
     }
   }
 
-  // 10. Quality check (QC) status reconciliation
-  if (pipeline["qc"] === "NEEDS_ATTENTION" || !pipeline["qc"]) {
-    if (pipeline["script"] && pipeline["storyboard"] && pipeline["metadata"]) {
-      pipeline["qc"] = "done";
-      repairedStages.push("qc");
-      fixedIssues.push("Reconciled quality check status — verified all essential assets");
+  let { data: latestScriptForRepair, error: latestScriptForRepairError } = await supabase
+    .from("scripts")
+    .select("id,body")
+    .eq("project_id", projectId)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestScriptForRepairError) {
+    throw new Error(`Could not load the latest script: ${latestScriptForRepairError.message}`);
+  }
+
+  const isStandaloneShort = pipeline["type"] === "standalone_short";
+  let scriptRewriteLimitIssue = "";
+  if (!isStandaloneShort && latestScriptForRepair?.body?.trim()) {
+    await runFactCheckCore({ context, data: { projectId, force: true } });
+    pipeline["fact_check"] = "done";
+    const { data: currentFacts, error: currentFactsError } = await supabase
+      .from("fact_checks")
+      .select("claim,status")
+      .eq("project_id", projectId);
+    if (currentFactsError) {
+      throw new Error(`Could not load refreshed fact-check findings: ${currentFactsError.message}`);
+    }
+    const unresolvedClaims = (currentFacts ?? []).filter((fact) =>
+      ["NEEDS_REVIEW", "UNSUPPORTED", "SOURCE_NEEDED"].includes(fact.status),
+    );
+    const scriptFindings = previousFindings.filter(
+      (finding: any) =>
+        finding?.verdict !== "PASS" &&
+        ["script", "topic relevance", "originality", "audience fit"].some((area) =>
+          String(finding?.area ?? "").toLowerCase().includes(area),
+        ),
+    );
+    if (
+      (unresolvedClaims.length || scriptFindings.length) &&
+      latestScriptForRepair.body.length > 30_000
+    ) {
+      scriptRewriteLimitIssue =
+        "The script is too long for a safe automatic content rewrite; review its quality findings manually.";
+    } else if (unresolvedClaims.length || scriptFindings.length) {
+      let repairProvider: { name: string; model: string } | undefined;
+      const repaired = await callJson<{ script: string }>({
+        userId: context.userId,
+        supabase,
+        instructions:
+          "You are repairing an original YouTube narration script. Remove or carefully qualify every externally verifiable claim that is unsupported or lacks a source. This environment has no live source retrieval: do not claim verification, add facts, invent statistics, add quotations, or fabricate citations. Keep advice and subjective opinions clearly framed as opinions. Preserve the script's core purpose and useful, practical tone. Return only the revised complete narration text in the required JSON field.",
+        input: `Claims to remove or qualify:\n${unresolvedClaims
+          .slice(0, 15)
+          .map((fact) => `- ${fact.status}: ${fact.claim}`)
+          .join("\n") || "None"}\n\nScript-specific quality issues to address:\n${
+          scriptFindings
+            .slice(0, 10)
+            .map((finding: any) => `- ${finding.area}: ${finding.note}`)
+            .join("\n") || "None"
+        }\n\nCurrent script:\n${latestScriptForRepair.body}`,
+        schemaName: "auto_repair_script",
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["script"],
+          properties: {
+            script: { type: "string", minLength: 100, maxLength: 200000 },
+          },
+        },
+        effort: "medium",
+        onProvider: (provider) => {
+          repairProvider = provider;
+        },
+      });
+      const revisedScript = repaired.script.trim();
+      if (revisedScript && revisedScript !== latestScriptForRepair.body) {
+        const { data: updateResult, error: scriptUpdateError } = await supabase.rpc(
+          "update_script_and_invalidate",
+          { _script_id: latestScriptForRepair.id, _body: revisedScript },
+        );
+        if (scriptUpdateError) {
+          throw new Error(`Could not save the repaired script: ${scriptUpdateError.message}`);
+        }
+        const updateResultObject =
+          updateResult && typeof updateResult === "object" && !Array.isArray(updateResult)
+            ? updateResult
+            : null;
+        if (updateResultObject?.["changed"] === true) {
+          const { error: shortsCheckpointDeleteError } = await supabase
+            .from("production_checkpoints")
+            .delete()
+            .eq("project_id", projectId)
+            .eq("stage", "shorts");
+          if (shortsCheckpointDeleteError) {
+            throw new Error(
+              `The script was updated, but old short-form outputs could not be invalidated: ${shortsCheckpointDeleteError.message}`,
+            );
+          }
+          const { data: resetProject, error: resetProjectError } = await supabase
+            .from("projects")
+            .select("pipeline")
+            .eq("id", projectId)
+            .eq("user_id", context.userId)
+            .maybeSingle();
+          if (resetProjectError || !resetProject) {
+            throw new Error("The script was updated, but repaired production state could not be reloaded.");
+          }
+          pipeline = { ...((resetProject.pipeline ?? {}) as Record<string, any>) };
+          for (const stage of [
+            "fact_check",
+            "storyboard",
+            "storyboard_started",
+            "storyboard_next",
+            "metadata",
+            "captions",
+            "qc",
+            "shorts",
+          ]) {
+            delete pipeline[stage];
+          }
+          pipeline["script"] = "done";
+          pipeline["storyboard_started"] = false;
+          pipeline["storyboard_next"] = 0;
+          latestScriptForRepair = { ...latestScriptForRepair, body: revisedScript };
+          repairedStages.push("fact_check", "storyboard", "metadata", "shorts", "captions");
+          fixedIssues.push("Applied a script revision targeting flagged issues and invalidated dependent outputs");
+          await logUsage(supabase, context.userId, projectId, "auto_repair_script", repairProvider);
+        }
+      }
     }
   }
 
-  // 11. Save updated pipeline object to project
-  await supabase
+  if (isStandaloneShort) {
+    if (!scenes?.length || needsRefresh("storyboard", "image prompts")) {
+      pipeline["short_storyboard"] = undefined;
+      pipeline["short_metadata"] = undefined;
+      pipeline["short_captions"] = undefined;
+      pipeline["short_qc"] = undefined;
+      repairedStages.push("short_storyboard");
+    }
+    if (needsRefresh("script pacing")) {
+      pipeline["short_script"] = undefined;
+      pipeline["short_storyboard"] = undefined;
+      pipeline["short_metadata"] = undefined;
+      pipeline["short_captions"] = undefined;
+      pipeline["short_qc"] = undefined;
+      repairedStages.push("short_script", "short_storyboard");
+    }
+    if (!metadataRow?.selected_title?.trim() || needsRefresh("metadata")) {
+      pipeline["short_metadata"] = undefined;
+      pipeline["short_qc"] = undefined;
+      repairedStages.push("short_metadata");
+    }
+    if (!captionsRow?.srt?.trim() || needsRefresh("captions")) {
+      pipeline["short_captions"] = undefined;
+      pipeline["short_qc"] = undefined;
+      repairedStages.push("short_captions");
+    }
+  } else {
+    if (
+      latestScriptForRepair?.body?.trim() &&
+      (repairedStages.includes("storyboard") ||
+        !scenes?.length ||
+        needsRefresh("storyboard", "narration coverage", "image prompts"))
+    ) {
+      const { error: checkpointDeleteError } = await supabase
+        .from("production_checkpoints")
+        .delete()
+        .eq("project_id", projectId)
+        .eq("stage", "storyboard");
+      if (checkpointDeleteError) {
+        throw new Error(`Could not clear storyboard checkpoints: ${checkpointDeleteError.message}`);
+      }
+      pipeline["storyboard"] = undefined;
+      pipeline["storyboard_started"] = false;
+      pipeline["storyboard_next"] = 0;
+      pipeline["metadata"] = undefined;
+      pipeline["captions"] = undefined;
+      pipeline["qc"] = undefined;
+      repairedStages.push("storyboard");
+    }
+    if (
+      !metadataRow?.selected_title?.trim() ||
+      !metadataRow.description?.trim() ||
+      repairedStages.includes("metadata") ||
+      needsRefresh("metadata")
+    ) {
+      pipeline["metadata"] = undefined;
+      pipeline["qc"] = undefined;
+      repairedStages.push("metadata");
+    }
+    if (!hasShortsInPipeline || repairedStages.includes("shorts") || needsRefresh("short-form")) {
+      pipeline["shorts"] = undefined;
+      pipeline["qc"] = undefined;
+      repairedStages.push("shorts");
+    }
+    if (!captionsRow?.srt?.trim() || repairedStages.includes("captions") || needsRefresh("captions")) {
+      pipeline["captions"] = undefined;
+      pipeline["qc"] = undefined;
+      repairedStages.push("captions");
+    }
+  }
+
+  // Save reconciled state before running fresh verification.
+  const { error: pipelineSaveError } = await supabase
     .from("projects")
     .update({
       pipeline,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", projectId);
-
-  if (fixedIssues.length === 0) {
-    fixedIssues.push("Project verified: all database records, timings, and pipeline checkpoints are healthy.");
+    .eq("id", projectId)
+    .eq("user_id", context.userId);
+  if (pipelineSaveError) {
+    throw new Error(`Could not save repaired production state: ${pipelineSaveError.message}`);
   }
 
+  if (isStandaloneShort) {
+    const {
+      runStandaloneShortScriptCore,
+      runStandaloneShortStoryboardCore,
+      runStandaloneShortMetadataCore,
+      runStandaloneShortCaptionsCore,
+    } = await import("@/lib/standalone-shorts.server");
+    if (repairedStages.includes("short_script")) {
+      await runStandaloneShortScriptCore({ context, data: { projectId, force: true } });
+      fixedIssues.push("Regenerated standalone short script to address pacing");
+    }
+    if (repairedStages.includes("short_storyboard")) {
+      await runStandaloneShortStoryboardCore({ context, data: { projectId, force: true } });
+      fixedIssues.push("Regenerated standalone short storyboard");
+      await runStandaloneShortMetadataCore({ context, data: { projectId, force: true } });
+      fixedIssues.push("Regenerated standalone short metadata");
+      await runStandaloneShortCaptionsCore({ context, data: { projectId } });
+      fixedIssues.push("Rebuilt synchronized captions");
+    } else {
+      if (repairedStages.includes("short_metadata")) {
+        await runStandaloneShortMetadataCore({ context, data: { projectId, force: true } });
+        fixedIssues.push("Regenerated standalone short metadata");
+      }
+      if (repairedStages.includes("short_captions")) {
+        await runStandaloneShortCaptionsCore({ context, data: { projectId } });
+        fixedIssues.push("Rebuilt synchronized captions");
+      }
+    }
+  } else {
+    if (repairedStages.includes("storyboard") && latestScriptForRepair?.body?.trim()) {
+      const plan = await getStoryboardPlanCore({ context, data: { projectId } });
+      await patchPipeline(supabase, projectId, { storyboard_started: false, storyboard_next: 0 });
+      for (let chunk = 0; chunk < plan.chunks; chunk++) {
+        await runStoryboardChunkCore({ context, data: { projectId, chunk } });
+      }
+      fixedIssues.push("Regenerated storyboard scenes and narration alignment");
+    }
+    if (repairedStages.includes("metadata") && latestScriptForRepair?.body?.trim()) {
+      await runMetadataCore({ context, data: { projectId, force: true } });
+      fixedIssues.push("Regenerated YouTube metadata");
+    }
+    if (repairedStages.includes("shorts") && latestScriptForRepair?.body?.trim()) {
+      await runShortsCore({ context, data: { projectId, force: true } });
+      fixedIssues.push("Regenerated short-form packages");
+    }
+    if (repairedStages.includes("captions") && latestScriptForRepair?.body?.trim()) {
+      await buildCaptionsCore({ context, data: { projectId } });
+      fixedIssues.push("Rebuilt synchronized captions");
+    }
+  }
+
+  let verification: {
+    status: string;
+    findings: { area: string; verdict: string; note: string }[];
+  };
+  if (isStandaloneShort) {
+    const { runStandaloneShortQCCore } = await import("@/lib/standalone-shorts.server");
+    verification = await runStandaloneShortQCCore({ context, data: { projectId } });
+  } else {
+    const { data: latestScript, error: latestScriptError } = await supabase
+      .from("scripts")
+      .select("body")
+      .eq("project_id", projectId)
+      .order("version", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (latestScriptError) {
+      throw new Error(`Could not load the script for verification: ${latestScriptError.message}`);
+    }
+    if (latestScript?.body?.trim()) {
+      await runFactCheckCore({ context, data: { projectId, force: true } });
+    }
+    verification = await runQualityControlCore({
+      context,
+      data: { projectId, force: true },
+    });
+  }
+
+  const unresolvedIssues = verification.findings
+    .filter((finding) => finding.verdict !== "PASS")
+    .map((finding) => `${finding.verdict}: ${finding.area} — ${finding.note}`);
+  if (scriptRewriteLimitIssue) unresolvedIssues.push(scriptRewriteLimitIssue);
+  const success = verification.status === "READY_FOR_CAPCUT" && unresolvedIssues.length === 0;
+  const message = success
+    ? `Repair completed and fresh quality verification passed. ${fixedIssues.length} repair(s) applied.`
+    : `Repair completed, but verification still found ${unresolvedIssues.length} issue(s). Review them before publishing.`;
+
   return {
-    success: true,
+    success,
     fixedIssues,
     repairedStages,
-    message: `Fixed ${fixedIssues.length} issue(s) successfully.`,
+    unresolvedIssues,
+    qualityStatus: verification.status,
+    message,
   };
 }
 

@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, Check, Lightbulb, Loader2, Sparkles } from "lucide-react";
 import { createProject, getWorkspace } from "@/lib/studio.functions";
 import { suggestTitles } from "@/lib/pipeline.functions";
@@ -60,7 +60,26 @@ function Create() {
   const [ideasError, setIdeasError] = useState("");
 
   const channels = workspace?.channels ?? [];
-  const channel = channelId || channels[0]?.id || "";
+  const channel =
+    channelId || channels.find((item) => item.is_default)?.id || channels[0]?.id || "";
+  const selectedChannel = channels.find((item) => item.id === channel);
+  const channelDna = selectedChannel?.dna as Record<string, unknown> | null | undefined;
+  const storedPillars = Array.isArray(channelDna?.["content_pillars"])
+    ? channelDna["content_pillars"].filter(
+        (value): value is string => typeof value === "string" && value.trim().length > 0,
+      )
+    : [];
+  const pillars = storedPillars.length
+    ? storedPillars
+    : selectedChannel?.niche?.trim()
+      ? [selectedChannel.niche.trim()]
+      : PILLARS;
+  const preferredPillar =
+    typeof channelDna?.["default_content_pillar"] === "string" &&
+    pillars.includes(channelDna["default_content_pillar"])
+      ? channelDna["default_content_pillar"]
+      : (pillars[0] ?? "");
+  const selectedPillar = pillars.includes(pillar) ? pillar : preferredPillar;
   const characters = (workspace?.characters ?? []).filter(
     (item) => !item.channel_id || item.channel_id === channel,
   );
@@ -68,15 +87,24 @@ function Create() {
     ? characterId
     : (characters.find((item) => item.is_default)?.id ?? characters[0]?.id ?? "");
 
+  useEffect(() => {
+    setPillar(preferredPillar);
+  }, [channel, preferredPillar]);
+
   const getIdeas = async () => {
     if (!channel) return setIdeasError("Create a channel first on the Channels page.");
     setIdeasBusy(true);
     setIdeasError("");
     try {
-      const promptSeed = pipelineType === "standalone_short"
-        ? (topic ? `${topic} (format: high retention 60s viral vertical short hook)` : "viral 60s hook")
-        : topic;
-      const res = await suggest({ data: { channelId: channel, seed: promptSeed, pillar } });
+      const promptSeed =
+        pipelineType === "standalone_short"
+          ? topic
+            ? `${topic} (format: high retention 60s viral vertical short hook)`
+            : "viral 60s hook"
+          : topic;
+      const res = await suggest({
+        data: { channelId: channel, seed: promptSeed, pillar: selectedPillar },
+      });
       setIdeas(res.ideas);
     } catch (err) {
       setIdeasError(err instanceof Error ? err.message : "Couldn't get ideas. Try again.");
@@ -99,7 +127,7 @@ function Create() {
           channel_id: channel,
           character_id: character || null,
           duration_minutes: pipelineType === "standalone_short" ? 1 : minutes,
-          content_pillar: pillar || null,
+          content_pillar: selectedPillar || null,
           instructions: instructions.trim() || null,
           visual_style: visualStyle.trim() || null,
           pipeline_type: pipelineType,
@@ -286,7 +314,7 @@ function Create() {
 
         <Field label="Content pillar">
           <div className="flex flex-wrap gap-2">
-            {PILLARS.map((p) => (
+            {pillars.map((p) => (
               <Chip key={p} active={pillar === p} onClick={() => setPillar(p)}>
                 {p}
               </Chip>

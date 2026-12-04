@@ -11,6 +11,7 @@ import {
 } from "./timeline";
 import { probeAudio, alignScenesToVoiceover } from "./audio";
 import { inferRenderFinish } from "../visual-styles";
+import { createDefaultMotionGraphicText } from "./motion-graphics";
 
 /**
  * Splits a scene's narration into crisp 3-5 word kinetic caption chunks
@@ -59,6 +60,8 @@ export type ProjectBundleInput = {
     image_url?: string | null | undefined;
     image_prompt?: string | null | undefined;
     camera?: string | null | undefined;
+    visual_goal?: string | null | undefined;
+    character_action?: string | null | undefined;
     start_seconds?: number | null | undefined;
     end_seconds?: number | null | undefined;
   }[];
@@ -283,7 +286,11 @@ export async function buildTimelineFromBundle({
       transition_duration_seconds: 0.5,
       caption_text: captionText,
       caption_words: captionWords,
-      motion_graphic_text: motionGraphics?.[sceneNum],
+      motion_graphic_text:
+        motionGraphics?.[sceneNum] ??
+        createDefaultMotionGraphicText(
+          rawScene.visual_goal ?? rawScene.character_action ?? rawScene.narration,
+        ),
       asset_hash: assetHash,
     });
   }

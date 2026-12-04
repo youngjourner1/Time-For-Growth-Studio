@@ -458,6 +458,8 @@ function Workspace() {
   const [repairReport, setRepairReport] = useState<{
     success: boolean;
     fixedIssues: string[];
+    unresolvedIssues: string[];
+    qualityStatus: string;
     message: string;
   } | null>(null);
 
@@ -624,7 +626,7 @@ function Workspace() {
             onClick={handleAutoRepair}
             disabled={isRepairing}
             className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-xs font-semibold text-foreground hover:bg-accent disabled:opacity-50 transition-colors shadow-sm"
-            title="Auto-repair and reconcile all database records, scene timings, script drafts, and pipeline locks"
+            title="Repair project records, then rerun fact-checking and final quality verification. AI provider charges may apply."
           >
             {isRepairing ? (
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -638,11 +640,25 @@ function Workspace() {
 
       {/* Auto-Repair Report Banner */}
       {repairReport && (
-        <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2">
+        <div
+          className={`mt-4 rounded-xl border p-4 space-y-2 ${
+            repairReport.success
+              ? "border-emerald-500/30 bg-emerald-500/10"
+              : "border-amber-500/40 bg-amber-500/10"
+          }`}
+        >
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>Project Auto-Repaired Successfully</span>
+            <div
+              className={`flex items-center gap-2 text-xs font-bold ${
+                repairReport.success ? "text-emerald-400" : "text-amber-400"
+              }`}
+            >
+              {repairReport.success ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{repairReport.success ? "Repair verified" : "Repair needs attention"}</span>
             </div>
             <button
               type="button"
@@ -652,6 +668,10 @@ function Workspace() {
               Dismiss
             </button>
           </div>
+          <p className="text-xs text-muted-foreground">{repairReport.message}</p>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Final quality status: {repairReport.qualityStatus}
+          </p>
           <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
             {repairReport.fixedIssues.map((issue, idx) => (
               <li key={idx} className="text-foreground/90 font-medium">
@@ -659,6 +679,13 @@ function Workspace() {
               </li>
             ))}
           </ul>
+          {repairReport.unresolvedIssues.length > 0 && (
+            <ul className="text-xs text-amber-200 space-y-1 list-disc list-inside">
+              {repairReport.unresolvedIssues.map((issue, idx) => (
+                <li key={idx}>{issue}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -749,7 +776,7 @@ function Workspace() {
                 onClick={handleAutoRepair}
                 disabled={isRepairing}
                 className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50 transition-colors"
-                title="Diagnose and repair any pipeline errors, missing script sections, or scene timing mismatches"
+                title="Repair project records, then rerun fact-checking and final quality verification. AI provider charges may apply."
               >
                 {isRepairing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />

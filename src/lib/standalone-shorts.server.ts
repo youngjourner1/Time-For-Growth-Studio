@@ -611,29 +611,35 @@ export async function runStandaloneShortQCCore({
     findings.push({ area: "Captions", verdict: "PASS", note: "Timed subtitle file is generated." });
   }
 
-  const hasFailures = findings.some((f) => f.verdict === "FAIL");
-  const status = hasFailures ? "NEEDS_ATTENTION" : "READY_FOR_CAPCUT";
+  const hasIssues = findings.some((f) => f.verdict !== "PASS");
+  const status = hasIssues ? "NEEDS_ATTENTION" : "READY_FOR_CAPCUT";
 
-  const { data: latestQC } = await context.supabase
+  const { data: latestQC, error: latestQcError } = await context.supabase
     .from("quality_checks")
     .select("id")
     .eq("project_id", data.projectId)
     .eq("scope", "final")
+    .order("created_at", { ascending: false })
+    .limit(1)
     .maybeSingle();
+  if (latestQcError) {
+    throw new Error(`Could not load the previous quality report: ${latestQcError.message}`);
+  }
 
-  if (latestQC) {
-    await context.supabase
+  const qcWrite = latestQC
+    ? await context.supabase
       .from("quality_checks")
       .update({ status, findings: findings as any })
-      .eq("id", latestQC.id);
-  } else {
-    await context.supabase.from("quality_checks").insert({
-      project_id: data.projectId,
-      scope: "final",
-      status,
-      findings: findings as any,
-    });
-  }
+      .eq("id", latestQC.id)
+    : await context.supabase
+      .from("quality_checks")
+      .insert({
+        project_id: data.projectId,
+        scope: "final",
+        status,
+        findings: findings as any,
+      });
+  if (qcWrite.error) throw new Error(`Could not save the quality report: ${qcWrite.error.message}`);
 
   await markStage(context.supabase, ctx.project, "short_qc", status, context.lockToken);
 
@@ -645,7 +651,10 @@ export async function runStandaloneShortQCCore({
     })
     .eq("id", data.projectId);
   if (context.lockToken) projectUpdate = projectUpdate.eq("bg_lock_token", context.lockToken);
-  await projectUpdate;
+  const { error: projectUpdateError } = await projectUpdate;
+  if (projectUpdateError) {
+    throw new Error(`Could not update project quality status: ${projectUpdateError.message}`);
+  }
 
   return { status, findings };
 }

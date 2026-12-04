@@ -114,20 +114,43 @@ export async function generateVoiceover(
 
   const { data: project, error: projectError } = await ctx.supabase
     .from("projects")
-    .select("id,user_id")
+    .select("id,user_id,channel_id")
     .eq("id", projectId)
     .maybeSingle();
   if (projectError) throw new Error("Could not load the requested project.");
   if (!project || project.user_id !== ctx.userId)
     throw new Error("That project was not found in your account.");
 
-  const { data: scenes, error: scenesError } = await ctx.supabase
-    .from("scenes")
-    .select("scene_number,narration")
-    .eq("project_id", projectId)
-    .order("scene_number");
-  if (scenesError) throw new Error("Could not load the project narration.");
-  const script = (scenes ?? [])
+  const [scenesResult, channelResult] = await Promise.all([
+    ctx.supabase
+      .from("scenes")
+      .select("scene_number,narration")
+      .eq("project_id", projectId)
+      .order("scene_number"),
+    project.channel_id
+      ? ctx.supabase
+          .from("channels")
+          .select("dna")
+          .eq("id", project.channel_id)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+  if (scenesResult.error) throw new Error("Could not load the project narration.");
+  if (channelResult.error) {
+    throw new Error("Could not load the channel's voice delivery direction.");
+  }
+  const channelDna =
+    channelResult.data?.dna &&
+    typeof channelResult.data.dna === "object" &&
+    !Array.isArray(channelResult.data.dna)
+      ? (channelResult.data.dna as Record<string, unknown>)
+      : {};
+  const voiceDeliveryStyle =
+    typeof channelDna["voice_delivery_style"] === "string" &&
+    channelDna["voice_delivery_style"].trim()
+      ? channelDna["voice_delivery_style"].trim().slice(0, 500)
+      : "Energetic, confident, clear narration with natural pacing and expressive emphasis. Do not shout or imitate a specific person's voice.";
+  const script = (scenesResult.data ?? [])
     .map((scene: { narration?: string | null }) => scene.narration?.trim() ?? "")
     .filter(Boolean)
     .join("\n\n");
@@ -141,7 +164,7 @@ export async function generateVoiceover(
   const useEdge = isEdgeVoice || (!config && isEdgeTtsVoice(voice));
 
   if (useEdge) {
-    const edgeResult = await synthesizeEdgeTts(script, voice);
+    const edgeResult = await synthesizeEdgeTts(script, voice, { rate: "+5%" });
     generatedAudio = {
       audio: edgeResult.bytes,
       contentType: "audio/mpeg",
@@ -170,7 +193,7 @@ export async function generateVoiceover(
                     annotations: [
                       {
                         type: "speech_metadata",
-                        style: "Warm, clear, engaging narration with natural pacing.",
+                        style: `${voiceDeliveryStyle} Read the supplied script exactly; do not add, remove, or summarize words.`,
                       },
                     ],
                   },
@@ -213,7 +236,7 @@ export async function generateVoiceover(
               {
                 role: "user",
                 content: [
-                  "Generate a natural spoken voiceover reading the narration below exactly. Do not summarize, omit, or add words. Use clear pacing and a warm, engaging delivery.",
+                  `Generate a natural synthetic voiceover reading the narration below exactly. Do not summarize, omit, or add words. Delivery direction: ${voiceDeliveryStyle}. Do not imitate any specific real person.`,
                   script,
                 ].join("\n\n"),
               },

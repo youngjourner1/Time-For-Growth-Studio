@@ -445,7 +445,7 @@ export async function completeYoutubeAuthorization(
     is_active: true,
   };
 
-  const updatedList = connections
+  const updatedList: StoredYoutubeConnection[] = connections
     .filter((c) => c.channel_id !== channel.id)
     .map((c) => ({ ...c, is_active: false as const }));
   updatedList.unshift(nextEntry);

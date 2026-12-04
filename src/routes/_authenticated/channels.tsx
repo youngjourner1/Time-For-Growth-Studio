@@ -25,7 +25,6 @@ import {
   Palette,
 } from "lucide-react";
 import {
-  createChannel,
   createCharacter,
   createStarterWorkspace,
   addLegacyTimeForGrowthChannel,
@@ -83,7 +82,6 @@ function Channels() {
   });
 
   const saveChannel = useServerFn(updateChannel);
-  const addChannel = useServerFn(createChannel);
   const removeChannel = useServerFn(deleteChannel);
   const makeDefaultChannel = useServerFn(setDefaultChannel);
   const importChannelFromYt = useServerFn(importYouTubeChannel);
@@ -190,6 +188,37 @@ function Channels() {
     } catch (e) {
       setMsg({
         text: e instanceof Error ? e.message : "Could not synthesize Channel & Character DNA.",
+        type: "err",
+      });
+    } finally {
+      setIsSynthesizing(false);
+    }
+  };
+
+  const handleCreateChannelFromNiche = async () => {
+    if (!name.trim() || !niche.trim()) return;
+    setIsSynthesizing(true);
+    setMsg(null);
+    try {
+      const res = await synthesizeNiche({
+        data: {
+          nicheQuery: niche.trim(),
+          customChannelName: name.trim(),
+          benchmarkChannelUrls: [],
+          topVideos: [],
+          aspectRatio: synthRatio,
+        },
+      });
+      setMsg({
+        text: `Created channel "${res.channel?.name}" with its content pillars and default character "${res.character?.name}".`,
+        type: "ok",
+      });
+      setName("");
+      setNiche("");
+      await qc.invalidateQueries({ queryKey: ["workspace"] });
+    } catch (e) {
+      setMsg({
+        text: e instanceof Error ? e.message : "Could not create the channel from this niche.",
         type: "err",
       });
     } finally {
@@ -676,18 +705,11 @@ function Channels() {
             />
             <button
               type="button"
-              disabled={!name.trim() || !niche.trim()}
-              onClick={() => {
-                run(
-                  () => addChannel({ data: { name: name.trim(), niche: niche.trim() } }),
-                  `Channel "${name}" added.`,
-                );
-                setName("");
-                setNiche("");
-              }}
+              disabled={!name.trim() || !niche.trim() || isSynthesizing}
+              onClick={handleCreateChannelFromNiche}
               className="rounded-md bg-foreground px-5 py-3 text-sm font-semibold text-background hover:opacity-90 disabled:opacity-50"
             >
-              Add Channel
+              {isSynthesizing ? "Creating channel + DNA..." : "Add Channel + Create DNA"}
             </button>
           </div>
         )}
@@ -1258,6 +1280,22 @@ function ChannelCard({
               onChange={(items) => updateDnaField("tone", items)}
               placeholder="Add tone adjective (e.g. Pragmatic, Inspiring, Direct)"
             />
+
+            <div>
+              <label className="text-xs font-medium text-foreground">
+                Synthetic Voice Delivery
+              </label>
+              <textarea
+                value={toText(dnaObj["voice_delivery_style"])}
+                onChange={(e) => updateDnaField("voice_delivery_style", e.target.value)}
+                rows={2}
+                placeholder="Energetic, clear delivery with natural pacing and expressive emphasis"
+                className="mt-1 w-full rounded-md border border-border bg-background p-2 text-xs"
+              />
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Guides the selected synthetic voice; it does not copy a creator's voice.
+              </p>
+            </div>
 
             {/* Storytelling Style */}
             <div>

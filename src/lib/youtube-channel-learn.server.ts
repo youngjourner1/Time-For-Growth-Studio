@@ -89,6 +89,7 @@ export interface LearnedDna {
   audience_problems: string[];
   content_pillars: string[];
   tone: string[];
+  voice_delivery_style: string;
   storytelling_style: string;
   visual_style: string;
   recommended_style_preset: string;
@@ -584,6 +585,7 @@ const SYNTHESIZED_PACK_SCHEMA = {
         "audience_problems",
         "content_pillars",
         "tone",
+        "voice_delivery_style",
         "storytelling_style",
         "visual_style",
         "recommended_style_preset",
@@ -601,6 +603,7 @@ const SYNTHESIZED_PACK_SCHEMA = {
         audience_problems: { type: "array", items: { type: "string" } },
         content_pillars: { type: "array", items: { type: "string" } },
         tone: { type: "array", items: { type: "string" } },
+        voice_delivery_style: { type: "string" },
         storytelling_style: { type: "string" },
         visual_style: { type: "string" },
         recommended_style_preset: { type: "string" },
@@ -639,7 +642,8 @@ async function extractFullDnaAndCharacterWithAi(
 1. Complete Channel DNA tuned to replicate the niche strengths while keeping scripts 100% original.
 2. The single best matching visual style preset ID from our catalog:
 ${STYLE_CATALOG_SUMMARY}
-3. A memorable, visually consistent recurring Character DNA (name, canonical_prompt with exact repeatable outfit/silhouette/linework/colors, negative_prompt, and spec) tailored specifically for this channel's niche and visual style.`;
+3. A memorable, visually consistent recurring Character DNA (name, canonical_prompt with exact repeatable outfit/silhouette/linework/colors, negative_prompt, and spec) tailored specifically for this channel's niche and visual style.
+4. A concise synthetic voice delivery direction (energy, pacing, emphasis, warmth) based only on the channel's written content and metadata. Do not infer or imitate any real person's voice; use an original, energetic, clear delivery suitable for this audience.`;
 
   const input = `CHANNEL: "${channelInfo.snippet.title}"
 Description: ${channelInfo.snippet.description.slice(0, 1000)}
@@ -664,6 +668,16 @@ ${videoSummaries.join("\n\n")}`;
   const matchedPreset = findVisualStylePreset(out.dna.recommended_style_preset);
   if (matchedPreset && !out.dna.visual_style.trim()) {
     out.dna.visual_style = matchedPreset.promptGuide;
+  }
+  out.dna.content_pillars = [
+    ...new Set(out.dna.content_pillars.map((pillar) => pillar.trim()).filter(Boolean)),
+  ];
+  if (!out.dna.content_pillars.length) {
+    out.dna.content_pillars = [out.dna.niche.trim() || "General"];
+  }
+  if (!out.dna.voice_delivery_style.trim()) {
+    out.dna.voice_delivery_style =
+      "Energetic, confident, clear narration with natural pacing and expressive emphasis. Do not shout or imitate a specific person's voice.";
   }
   return out;
 }

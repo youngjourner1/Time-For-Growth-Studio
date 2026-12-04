@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createMotionGraphicMap } from "../src/lib/rendering/motion-graphics.ts";
+import {
+  createDefaultMotionGraphicText,
+  createMotionGraphicMap,
+} from "../src/lib/rendering/motion-graphics.ts";
 import { buildAudioFilterComplex } from "../src/lib/rendering/audio.ts";
 
 test("motion graphic cues are limited to known scenes and safe short text", () => {
@@ -18,6 +21,15 @@ test("motion graphic cues are limited to known scenes and safe short text", () =
     () => createMotionGraphicMap([{ scene_number: 8, text: "Unknown scene" }], [1, 2]),
     /unknown scene/,
   );
+});
+
+test("default motion graphic labels are safe, concise, and omitted when empty", () => {
+  assert.equal(
+    createDefaultMotionGraphicText("A clear visual: build better habits ✨"),
+    "A clear visual build better habits",
+  );
+  assert.equal(createDefaultMotionGraphicText("  "), undefined);
+  assert.equal(createDefaultMotionGraphicText("OK"), undefined);
 });
 
 test("audio polish cleans dialogue and ducks a fading music bed", () => {

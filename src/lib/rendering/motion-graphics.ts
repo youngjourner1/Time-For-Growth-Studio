@@ -3,6 +3,17 @@ export type MotionGraphicCue = {
   text: string;
 };
 
+export function createDefaultMotionGraphicText(
+  value: string | null | undefined,
+): string | undefined {
+  const text = value
+    ?.replace(/[^\p{L}\p{N}\s,.'!?-]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 42);
+  return text && text.length >= 3 ? text : undefined;
+}
+
 export function createMotionGraphicMap(
   cues: MotionGraphicCue[],
   sceneNumbers: number[],

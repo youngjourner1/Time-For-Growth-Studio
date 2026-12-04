@@ -687,9 +687,9 @@ export function RenderVideoTab({
               Automated Video Rendering Studio
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Provide your scene images and voiceover audio. The system can clean and balance
-              dialogue, duck and fade music, add contextual motion graphics, and render a final MP4
-              with FFmpeg.
+              Provide your scene images and voiceover audio. Animated scene titles and HUD accents
+              are included by default; optional AI callouts, audio polish, music ducking, and FFmpeg
+              rendering are available below.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -1076,10 +1076,11 @@ export function RenderVideoTab({
                   className="mt-0.5 h-4 w-4 rounded border-border text-primary"
                 />
                 <span>
-                  <span className="font-semibold">Generate contextual motion graphics</span>
+                  <span className="font-semibold">Add AI-generated contextual callouts</span>
                   <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                    AI selects key narration moments and adds concise, animated callouts. Uses a
-                    configured text model and may incur provider charges.
+                    AI selects key narration moments and adds extra animated callouts. Default
+                    scene-title graphics are included without this option. Uses a configured text
+                    model and may incur provider charges.
                   </span>
                 </span>
               </label>
