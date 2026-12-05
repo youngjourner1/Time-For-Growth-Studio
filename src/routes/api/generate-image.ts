@@ -203,6 +203,20 @@ export const Route = createFileRoute("/api/generate-image")({
         let negative = "";
         let thumbnailTitle = String(project.title ?? project.topic ?? "New video");
         let previousStoredAssetRef = "";
+        const { data: character, error: characterError } = project.character_id
+          ? await admin
+              .from("characters")
+              .select("name,canonical_prompt,negative_prompt,channel_id")
+              .eq("id", project.character_id)
+              .eq("user_id", userId)
+              .maybeSingle()
+          : { data: null, error: null };
+        if (characterError) return jsonError("Could not load character details.", 500);
+        const usableCharacter =
+          character && (!character.channel_id || character.channel_id === project.channel_id)
+            ? character
+            : null;
+
         if (target === "scene") {
           const { data: scene, error: sceneError } = await admin
             .from("scenes")
@@ -213,29 +227,29 @@ export const Route = createFileRoute("/api/generate-image")({
           if (sceneError) return jsonError("Could not load the requested scene.", 500);
           if (!scene) return jsonError("That scene was not found in your account.", 404);
           prompt = String(scene.image_prompt ?? "").trim();
-          negative = String(scene.negative_prompt ?? "").trim();
+          const charPrompt = usableCharacter?.canonical_prompt?.trim();
+          const charName = usableCharacter?.name?.trim();
+          if (
+            charPrompt &&
+            (!charName || !prompt.toLowerCase().includes(charName.toLowerCase())) &&
+            !prompt.toLowerCase().includes(charPrompt.slice(0, 32).toLowerCase())
+          ) {
+            prompt = `${prompt}\n\nConsistent recurring character (${charName || "protagonist"}): ${charPrompt}`;
+          }
+          if (project.visual_style && !prompt.toLowerCase().includes(String(project.visual_style).slice(0, 24).toLowerCase())) {
+            prompt = `${prompt}\n\nVisual style consistency: ${project.visual_style}`;
+          }
+          const sceneNeg = String(scene.negative_prompt ?? "").trim();
+          const charNeg = String(usableCharacter?.negative_prompt ?? "").trim();
+          negative = [sceneNeg, charNeg].filter(Boolean).join(", ");
           previousStoredAssetRef = String(scene.image_url ?? "");
         } else {
-          const [
-            { data: metadata, error: metadataError },
-            { data: character, error: characterError },
-          ] = await Promise.all([
-            admin
-              .from("metadata")
-              .select("selected_title,title_options")
-              .eq("project_id", projectId)
-              .maybeSingle(),
-            project.character_id
-              ? admin
-                  .from("characters")
-                  .select("name,canonical_prompt,negative_prompt,channel_id")
-                  .eq("id", project.character_id)
-                  .eq("user_id", userId)
-                  .maybeSingle()
-              : Promise.resolve({ data: null, error: null }),
-          ]);
-          if (metadataError || characterError)
-            return jsonError("Could not load thumbnail details.", 500);
+          const { data: metadata, error: metadataError } = await admin
+            .from("metadata")
+            .select("selected_title,title_options")
+            .eq("project_id", projectId)
+            .maybeSingle();
+          if (metadataError) return jsonError("Could not load thumbnail details.", 500);
           thumbnailTitle = String(
             metadata?.selected_title ?? project.title ?? project.topic ?? "New video",
           );
@@ -248,10 +262,6 @@ export const Route = createFileRoute("/api/generate-image")({
           const selectedAngle = asRecord(selectedTitle)?.["angle"];
           const savedIdea =
             typeof selectedAngle === "string" ? selectedAngle : "curiosity and transformation";
-          const usableCharacter =
-            character && (!character.channel_id || character.channel_id === project.channel_id)
-              ? character
-              : null;
           const characterPrompt = usableCharacter?.canonical_prompt
             ? `Recurring character: ${usableCharacter.name}. Canonical character design: ${usableCharacter.canonical_prompt}.`
             : "Use a clear, expressive visual subject that suits the topic.";

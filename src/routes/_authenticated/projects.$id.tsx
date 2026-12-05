@@ -51,6 +51,7 @@ export const Route = createFileRoute("/_authenticated/projects/$id")({
 
 const TABS = [
   "Overview",
+  "Sources & Rights",
   "Script",
   "Storyboard",
   "Shorts",
@@ -101,7 +102,7 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
-async function buildCapCutArchive(bundle: any): Promise<Uint8Array> {
+async function buildProductionArchive(bundle: any): Promise<Uint8Array> {
   const project = bundle.project ?? {};
   const script = bundle.script ?? {};
   const scenes = (bundle.scenes ?? []) as any[];
@@ -179,7 +180,7 @@ NEGATIVE: ${scene.negative_prompt ?? ""}
   const entries: ZipEntry[] = [
     {
       path: "README.txt",
-      content: `CAPCUT PRODUCTION ASSET PACK
+      content: `TIME FOR GROWTH STUDIO ASSET PACK
 
 Project: ${project.title ?? "Untitled"}
 Topic: ${project.topic ?? ""}
@@ -190,7 +191,7 @@ CONTENTS
 - script/script.txt: final narration
 - storyboard/storyboard.txt: scene list with narration and visual prompts
 - storyboard/storyboard.json: structured scenes and timings
-- captions/captions.srt: subtitle file (scene timings are estimated from narration length, not aligned to recorded audio)
+- captions/captions.srt: subtitle file (when Edge-TTS audio is generated, timings match voice cues; otherwise estimated from narration length)
 - youtube/: title ideas, description, tags, hashtags, chapters and pinned comment
 - shorts/: three short-form scripts, scene prompts, metadata and JSON packages when generated
 - research/research.json: AI research notes and any source strings saved in the project
@@ -200,7 +201,7 @@ CONTENTS
 - media/thumbnails/: generated thumbnails where downloadable
 - media/*-manifest.json: references for assets that could not be included
 
-This is an asset bundle, not a native CapCut project file. Import the media, add the SRT, and arrange clips using the scene order. The manifest records any generated voiceover metadata; voiceover audio is not packaged in the ZIP. Media downloads are capped at 100 MB total to protect browser memory.
+Media downloads in the ZIP archive are capped at 100 MB total to protect browser memory. Render full MP4 videos directly in the Studio Render Video tab.
 `,
     },
     { path: "script/script.txt", content: String(script.body ?? "") },
@@ -257,6 +258,30 @@ This is an asset bundle, not a native CapCut project file. Import the media, add
     { path: "youtube/pinned-comment.txt", content: String(metadata.pinned_comment ?? "") },
     { path: "youtube/metadata.json", content: JSON.stringify(metadata, null, 2) },
     { path: "research/research.json", content: JSON.stringify(bundle.research ?? null, null, 2) },
+    {
+      path: "provenance/research-sources.json",
+      content: JSON.stringify(bundle.researchSources ?? [], null, 2),
+    },
+    {
+      path: "provenance/source-snapshots.json",
+      content: JSON.stringify(bundle.sourceSnapshots ?? [], null, 2),
+    },
+    {
+      path: "provenance/claim-evidence.json",
+      content: JSON.stringify(bundle.claimEvidence ?? [], null, 2),
+    },
+    {
+      path: "provenance/media-assets.json",
+      content: JSON.stringify(bundle.mediaAssets ?? [], null, 2),
+    },
+    {
+      path: "provenance/asset-rights.json",
+      content: JSON.stringify(bundle.assetRights ?? [], null, 2),
+    },
+    {
+      path: "provenance/publishing-blockers.json",
+      content: JSON.stringify(bundle.publishingBlockers ?? [], null, 2),
+    },
     { path: "fact-check/report.csv", content: factCsv },
     { path: "quality-control/report.json", content: JSON.stringify(quality, null, 2) },
     ...shortEntries,
@@ -820,8 +845,9 @@ function Workspace() {
             {qualityChecks[0] ? (
               <>
                 <p className="text-sm font-semibold">
-                  {qualityChecks[0].status === "READY_FOR_CAPCUT"
-                    ? "Ready for CapCut"
+                  {qualityChecks[0].status === "READY_TO_RENDER" ||
+                  qualityChecks[0].status === "READY_FOR_CAPCUT"
+                    ? "Ready to render & publish"
                     : "Needs attention"}
                 </p>
                 <ul className="mt-2 grid gap-1 text-sm text-muted-foreground">
@@ -848,6 +874,140 @@ function Workspace() {
             >
               <RefreshCw className="h-3.5 w-3.5" /> Run quality check
             </Action>
+          </Card>
+        </div>
+      )}
+
+      {tab === "Sources & Rights" && (
+        <div className="mt-6 grid gap-4">
+          <Card title="Publishing blockers">
+            {((data?.publishingBlockers ?? []) as any[]).filter((blocker) => Number(blocker.blocker_count) > 0).length > 0 ? (
+              <ul className="grid gap-2 text-sm">
+                {((data?.publishingBlockers ?? []) as any[])
+                  .filter((blocker) => Number(blocker.blocker_count) > 0)
+                  .map((blocker) => (
+                    <li key={blocker.category} className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+                      <span className="font-semibold text-destructive">
+                        {String(blocker.category).replace("_", " ")}
+                      </span>
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {blocker.blocker_count} blocker(s)
+                      </span>
+                      <p className="mt-1 text-xs text-muted-foreground">{blocker.details}</p>
+                    </li>
+                  ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No rights, claim, or technical-quality blockers found in the foundation tables.
+              </p>
+            )}
+          </Card>
+
+          <Card title={`Research sources — ${(data?.researchSources ?? []).length}`}>
+            {(data?.researchSources ?? []).length > 0 ? (
+              <ul className="grid gap-3 text-sm">
+                {(data?.researchSources ?? []).map((source: any) => (
+                  <li key={source.id} className="rounded-md border border-border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">{source.title || source.source_url || "Untitled source"}</span>
+                      <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase">
+                        {source.verification_status?.replace("_", " ")}
+                      </span>
+                    </div>
+                    {source.publisher && (
+                      <p className="mt-1 text-xs text-muted-foreground">{source.publisher}</p>
+                    )}
+                    {source.source_url && (
+                      <p className="mt-1 break-all text-xs text-muted-foreground">{source.source_url}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No source records yet.</p>
+            )}
+          </Card>
+
+          <Card title={`Claim evidence — ${(data?.claimEvidence ?? []).length}`}>
+            {(data?.claimEvidence ?? []).length > 0 ? (
+              <ul className="grid gap-2 text-sm">
+                {(data?.claimEvidence ?? []).map((evidence: any) => (
+                  <li key={evidence.id} className="rounded-md border border-border p-3">
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <span className="rounded-full border border-border px-2 py-0.5 uppercase">
+                        {evidence.support_position}
+                      </span>
+                      <span className="text-muted-foreground">{evidence.reviewer_decision}</span>
+                    </div>
+                    {evidence.quotation && (
+                      <p className="mt-2 text-sm">"{evidence.quotation}"</p>
+                    )}
+                    {evidence.location && (
+                      <p className="mt-1 text-xs text-muted-foreground">Location: {evidence.location}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No claim-evidence relationships yet.</p>
+            )}
+          </Card>
+
+          <Card title={`Media rights — ${(data?.mediaAssets ?? []).length} assets`}>
+            {(data?.mediaAssets ?? []).length > 0 ? (
+              <ul className="grid gap-2 text-sm">
+                {(data?.mediaAssets ?? []).map((asset: any) => {
+                  const rights = ((data?.assetRights ?? []) as any[]).find(
+                    (record) => record.asset_id === asset.id,
+                  );
+                  return (
+                    <li key={asset.id} className="rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold">{asset.asset_type}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {rights?.review_status ?? asset.rights_status}
+                        </span>
+                      </div>
+                      {rights?.rights_class && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Rights: {rights.rights_class.replace("_", " ")}
+                        </p>
+                      )}
+                      {rights?.attribution_text && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Attribution: {rights.attribution_text}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No media assets registered yet.</p>
+            )}
+          </Card>
+
+          <Card title={`Source snapshots — ${(data?.sourceSnapshots ?? []).length}`}>
+            {(data?.sourceSnapshots ?? []).length > 0 ? (
+              <ul className="grid gap-2 text-sm">
+                {(data?.sourceSnapshots ?? []).map((snapshot: any) => (
+                  <li key={snapshot.id} className="rounded-md border border-border p-3">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span>{snapshot.capture_status}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {snapshot.checksum_sha256 ? `${snapshot.checksum_sha256.slice(0, 12)}…` : "No checksum"}
+                      </span>
+                    </div>
+                    {snapshot.final_url && (
+                      <p className="mt-1 break-all text-xs text-muted-foreground">{snapshot.final_url}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No source snapshots stored yet.</p>
+            )}
           </Card>
         </div>
       )}
@@ -1146,19 +1306,19 @@ function Workspace() {
 
       {tab === "Export" && (
         <div className="mt-6 grid gap-4">
-          <Card title="CapCut asset pack">
+          <Card title="Production asset pack">
             <p className="text-sm text-muted-foreground">
-              The ZIP includes generated scene images when available. Thumbnails are included when
-              available. Voiceover audio generation is not implemented in this build; the archive is
-              not a native CapCut project. Image downloads are bounded to 100 MB total to protect
-              browser memory.
+              The ZIP includes generated scene images, thumbnails, script, storyboard, captions, and
+              YouTube metadata when available. Image downloads are bounded to 100 MB total to
+              protect browser memory. Use the Render Video tab to compose the final MP4 and publish
+              to YouTube.
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <Action
                 busy={busy === "zip"}
                 onClick={() =>
                   act("zip", async () => {
-                    const archive = await buildCapCutArchive(data);
+                    const archive = await buildProductionArchive(data);
                     const safeTitle =
                       String(project.title ?? "production")
                         .normalize("NFKD")
@@ -1166,7 +1326,7 @@ function Workspace() {
                         .replace(/^-+|-+$/g, "")
                         .slice(0, 70) || "production";
                     downloadBlob(
-                      `${safeTitle}-capcut-assets.zip`,
+                      `${safeTitle}-production-assets.zip`,
                       new Blob(
                         [
                           archive.buffer.slice(
@@ -1180,7 +1340,7 @@ function Workspace() {
                   })
                 }
               >
-                <Package className="h-3.5 w-3.5" /> Download CapCut ZIP
+                <Package className="h-3.5 w-3.5" /> Download Asset ZIP
               </Action>
               <Action onClick={() => download("script.txt", script?.body ?? "")}>
                 <Download className="h-3.5 w-3.5" /> script.txt

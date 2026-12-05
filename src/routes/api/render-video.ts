@@ -8,8 +8,19 @@ import { Readable } from "node:stream";
 import type { Database } from "@/integrations/supabase/types";
 import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/rendering/importer";
 import { createMotionGraphicMap } from "@/lib/rendering/motion-graphics";
-import { createAndRunRenderJob, getJobState, listRecentJobs } from "@/lib/rendering/worker";
-import type { AspectRatio, VisualFinish } from "@/lib/rendering/timeline";
+import {
+  cancelRenderJob,
+  createAndRunRenderJob,
+  getJobState,
+  listRecentJobs,
+} from "@/lib/rendering/worker";
+import type {
+  AspectRatio,
+  CaptionPosition,
+  CaptionSize,
+  CaptionStyle,
+  VisualFinish,
+} from "@/lib/rendering/timeline";
 import { inferRenderFinish } from "@/lib/visual-styles";
 import { callJson } from "@/lib/ai.server";
 
@@ -117,6 +128,8 @@ export const Route = createFileRoute("/api/render-video")({
       },
 
       POST: async ({ request }) => {
+        const url = new URL(request.url);
+        const action = url.searchParams.get("action");
         const authorization = request.headers.get("authorization") ?? "";
         const match = /^Bearer ([^\s,]+)$/.exec(authorization);
         const token = match?.[1];
@@ -141,6 +154,23 @@ export const Route = createFileRoute("/api/render-video")({
           return jsonError("Session is invalid or expired. Please sign in again.", 401);
         }
 
+        if (action === "cancel") {
+          const jobId = url.searchParams.get("jobId");
+          if (!jobId) return jsonError("jobId is required to cancel a render.", 400);
+          const existingJob = await getJobState(jobId);
+          if (!existingJob) return jsonError("Job not found.", 404);
+          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+          const { data: ownedProject } = await (supabaseAdmin as any)
+            .from("projects")
+            .select("id")
+            .eq("id", existingJob.projectId)
+            .eq("user_id", userId)
+            .maybeSingle();
+          if (!ownedProject) return jsonError("Not authorized to cancel this render job.", 403);
+          const cancelled = await cancelRenderJob(jobId);
+          return Response.json({ ok: true, job: cancelled });
+        }
+
         let formData: FormData;
         try {
           formData = await request.formData();
@@ -153,10 +183,36 @@ export const Route = createFileRoute("/api/render-video")({
           return jsonError("projectId is required.", 400);
         }
 
-        const aspectRatio = (formData.get("aspectRatio") as AspectRatio) || "16:9";
+        const shortIndexRaw = formData.get("shortIndex") as string | null;
+        const shortIndex =
+          shortIndexRaw !== null && /^\d+$/.test(shortIndexRaw) ? parseInt(shortIndexRaw, 10) : null;
+        const aspectRatio =
+          shortIndex !== null ? "9:16" : ((formData.get("aspectRatio") as AspectRatio) || "16:9");
         const burnCaptions = formData.get("burnCaptions") !== "false";
         const kineticCaptions = formData.get("kineticCaptions") !== "false";
-        const qualityPreset = (formData.get("qualityPreset") as string) || "fast";
+        const captionPosRaw = formData.get("captionPosition") as string | null;
+        const captionStyleRaw = formData.get("captionStyle") as string | null;
+        const captionSizeRaw = formData.get("captionSize") as string | null;
+        const captionPosition: CaptionPosition = (["bottom", "center", "top"] as const).includes(
+          captionPosRaw as CaptionPosition,
+        )
+          ? (captionPosRaw as CaptionPosition)
+          : "bottom";
+        const captionStyle: CaptionStyle = (["box", "outline", "gold"] as const).includes(
+          captionStyleRaw as CaptionStyle,
+        )
+          ? (captionStyleRaw as CaptionStyle)
+          : "box";
+        const captionSize: CaptionSize = (["sm", "md", "lg"] as const).includes(
+          captionSizeRaw as CaptionSize,
+        )
+          ? (captionSizeRaw as CaptionSize)
+          : "md";
+        const musicVolumeRaw = Number(formData.get("musicVolume") ?? "0.12");
+        const musicVolume = Number.isFinite(musicVolumeRaw)
+          ? Math.min(0.5, Math.max(0, musicVolumeRaw))
+          : 0.12;
+        const qualityPreset = formData.get("qualityPreset") === "medium" ? "fast" : "ultrafast";
         const audioPolish = formData.get("audioPolish") === "true";
         const visualPolish = formData.get("visualPolish") === "true";
         const autoSfx = formData.get("autoSfx") === "true";
@@ -190,7 +246,37 @@ export const Route = createFileRoute("/api/render-video")({
           admin.from("captions").select("*").eq("project_id", projectId).maybeSingle(),
         ]);
 
-        const rawScenes = (scenesRes.data ?? []) as RenderSceneRow[];
+        let rawScenes = (scenesRes.data ?? []) as RenderSceneRow[];
+        let renderTitle = project.title ?? "Untitled";
+
+        if (shortIndex !== null) {
+          const shortPackages = ((project.pipeline as any)?.shorts?.shorts ?? []) as Array<{
+            title?: string;
+            scenes?: Array<{
+              scene_number?: number;
+              narration?: string;
+              duration_seconds?: number;
+              camera_motion?: string;
+              image_prompt?: string;
+            }>;
+          }>;
+          const shortPkg = shortPackages[shortIndex];
+          if (!shortPkg || !Array.isArray(shortPkg.scenes) || shortPkg.scenes.length === 0) {
+            return jsonError(`Short ${shortIndex + 1} does not have generated scenes yet.`, 400);
+          }
+          renderTitle = shortPkg.title?.trim() || `${renderTitle} — Short ${shortIndex + 1}`;
+          const existingImages = rawScenes.filter((r) => Boolean(r.image_url));
+          rawScenes = shortPkg.scenes.map((sc, idx) => ({
+            id: `short_${shortIndex}_scene_${idx + 1}`,
+            scene_number: Number(sc.scene_number) || idx + 1,
+            narration: sc.narration ?? "",
+            duration_seconds: Math.max(2, Number(sc.duration_seconds) || 5),
+            camera: sc.camera_motion ?? (idx % 2 === 0 ? "zoom_in" : "zoom_out"),
+            image_prompt: sc.image_prompt ?? null,
+            // Reuse matching project scene images as fallback visual frames when available
+            image_url: existingImages[idx % Math.max(1, existingImages.length)]?.image_url ?? null,
+          }));
+        }
 
         // Extract any custom scene uploads or extra scene numbers from formData
         const customSceneNumbers: number[] = [];
@@ -248,7 +334,7 @@ export const Route = createFileRoute("/api/render-video")({
           rawScenes.sort((a, b) => a.scene_number - b.scene_number);
         }
 
-        // Apply any user-edited narration or camera overrides from form data
+        // Apply any user-edited narration, duration, or camera overrides from form data
         for (const s of rawScenes) {
           const customNarration = formData.get(`scene_narration_${s.scene_number}`) as string | null;
           if (customNarration !== null && typeof customNarration === "string" && customNarration.trim()) {
@@ -257,6 +343,13 @@ export const Route = createFileRoute("/api/render-video")({
           const customCamera = formData.get(`scene_camera_${s.scene_number}`) as string | null;
           if (customCamera !== null && typeof customCamera === "string" && customCamera.trim()) {
             s.camera = customCamera.trim();
+          }
+          const customDurationRaw = formData.get(`scene_duration_${s.scene_number}`) as string | null;
+          if (customDurationRaw !== null && customDurationRaw.trim()) {
+            const parsedDur = Number(customDurationRaw);
+            if (Number.isFinite(parsedDur) && parsedDur >= 1.5 && parsedDur <= 120) {
+              s.duration_seconds = Math.round(parsedDur * 10) / 10;
+            }
           }
         }
 
@@ -409,10 +502,13 @@ export const Route = createFileRoute("/api/render-video")({
         const bundle: ProjectBundleInput = {
           project: {
             id: project.id,
-            title: project.title ?? "Untitled",
+            title: renderTitle,
             duration_minutes: project.duration_minutes,
             visual_style: project.visual_style,
-            pipeline: project.pipeline as any,
+            pipeline:
+              shortIndex !== null
+                ? { ...(project.pipeline as Record<string, unknown> | undefined), type: "standalone_short" }
+                : (project.pipeline as any),
           },
           script: scriptRes.data ? { body: scriptRes.data.body } : undefined,
           scenes: rawScenes.map((s: any) => ({
@@ -423,7 +519,7 @@ export const Route = createFileRoute("/api/render-video")({
             camera: s.camera,
             image_prompt: s.image_prompt,
           })),
-          captions: captionsRes.data ? { srt: captionsRes.data.srt } : undefined,
+          captions: shortIndex === null && captionsRes.data ? { srt: captionsRes.data.srt } : undefined,
         };
 
         const validFinishes: VisualFinish[] = [
@@ -448,12 +544,16 @@ export const Route = createFileRoute("/api/render-video")({
             aspect_ratio: aspectRatio,
             burn_captions: burnCaptions,
             kinetic_captions: kineticCaptions,
+            caption_position: captionPosition,
+            caption_style: captionStyle,
+            caption_size: captionSize,
             audio_polish: audioPolish,
+            music_volume: musicVolume,
             visual_polish: visualPolish,
             visual_finish: visualFinish,
             auto_sfx: autoSfx,
             ai_motion_graphics: aiMotionGraphics,
-            quality_preset: qualityPreset as any,
+            quality_preset: qualityPreset,
           },
         });
         timeline.output_filename = `${renderId}.mp4`;

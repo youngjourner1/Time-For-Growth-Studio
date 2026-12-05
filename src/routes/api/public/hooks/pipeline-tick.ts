@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-// The scheduler must send Authorization: Bearer <LOVABLE_CRON_SECRET>.
+// The scheduler must send Authorization: Bearer <CRON_SECRET>.
 // Never allow an arbitrary caller to trigger service-role background work.
 export const Route = createFileRoute("/api/public/hooks/pipeline-tick")({
   server: {

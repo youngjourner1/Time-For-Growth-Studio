@@ -111,7 +111,7 @@ export function buildAudioFilterComplex({
 
   if (hasVoiceover) {
     const voiceProcessing = audioPolish
-      ? "highpass=f=70,afftdn=nf=-25:tn=1,acompressor=threshold=-20dB:ratio=2.5:attack=20:release=250,loudnorm=I=-16:TP=-1.5:LRA=11"
+      ? "highpass=f=70,afftdn=nf=-25:tn=1,acompressor=threshold=-20dB:ratio=2.5:attack=20:release=250,loudnorm=I=-14:TP=-1.5:LRA=11"
       : "anull";
     filters.push(`[${inputIndex}:a]${voiceProcessing}[voice]`);
     voiceLabel = "voice";
@@ -180,35 +180,47 @@ export function buildAudioFilterComplex({
 /**
  * Generates clean procedural transition/hook SFX WAV files using FFmpeg synthesis.
  */
-export async function generateProceduralSfxFiles(outputDir: string): Promise<{
+export async function generateProceduralSfxFiles(
+  outputDir: string,
+  signal?: AbortSignal,
+): Promise<{
   hookPopPath: string;
   whooshPath: string;
 }> {
+  if (signal?.aborted) throw new Error("Render cancelled.");
   await fs.mkdir(outputDir, { recursive: true });
   const hookPopPath = path.join(outputDir, "sfx_hook_pop.wav");
   const whooshPath = path.join(outputDir, "sfx_whoosh.wav");
 
   // Clean soft sub-pop + warm chime (0.35s) for opening hook
-  await execFileAsync("ffmpeg", [
-    "-y",
-    "-f", "lavfi",
-    "-i", "sine=frequency=110:duration=0.35",
-    "-af", "afade=t=in:st=0:d=0.02,afade=t=out:st=0.08:d=0.27,volume=0.55",
-    "-ar", "44100",
-    "-ac", "2",
-    hookPopPath,
-  ]);
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-y",
+      "-f", "lavfi",
+      "-i", "sine=frequency=110:duration=0.35",
+      "-af", "afade=t=in:st=0:d=0.02,afade=t=out:st=0.08:d=0.27,volume=0.55",
+      "-ar", "44100",
+      "-ac", "2",
+      hookPopPath,
+    ],
+    signal ? { signal } : {},
+  );
 
   // Clean filtered air-whoosh (0.40s) for subtle scene shifts
-  await execFileAsync("ffmpeg", [
-    "-y",
-    "-f", "lavfi",
-    "-i", "anoisesrc=color=pink:duration=0.40:amplitude=0.35",
-    "-af", "bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.22,volume=0.45",
-    "-ar", "44100",
-    "-ac", "2",
-    whooshPath,
-  ]);
+  await execFileAsync(
+    "ffmpeg",
+    [
+      "-y",
+      "-f", "lavfi",
+      "-i", "anoisesrc=color=pink:duration=0.40:amplitude=0.35",
+      "-af", "bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.22,volume=0.45",
+      "-ar", "44100",
+      "-ac", "2",
+      whooshPath,
+    ],
+    signal ? { signal } : {},
+  );
 
   return { hookPopPath, whooshPath };
 }
@@ -224,6 +236,7 @@ export async function mixAudioTracks({
   outputPath,
   targetDuration,
   audioPolish = false,
+  signal,
 }: {
   voiceoverPath?: string | undefined;
   musicPath?: string | undefined;
@@ -232,7 +245,9 @@ export async function mixAudioTracks({
   outputPath: string;
   targetDuration?: number | undefined;
   audioPolish?: boolean | undefined;
+  signal?: AbortSignal | undefined;
 }): Promise<string> {
+  if (signal?.aborted) throw new Error("Render cancelled.");
   if (!voiceoverPath && !musicPath && sfxTracks.length === 0) {
     throw new Error("No audio files were provided for mixing.");
   }
@@ -268,6 +283,6 @@ export async function mixAudioTracks({
     outputPath,
   ];
 
-  await execFileAsync("ffmpeg", args);
+  await execFileAsync("ffmpeg", args, signal ? { signal } : {});
   return outputPath;
 }

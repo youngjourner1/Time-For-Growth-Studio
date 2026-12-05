@@ -2,11 +2,26 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
-import crypto from "node:crypto";
-import type { Timeline, TimelineScene, VisualFinish } from "./timeline";
+import type {
+  CaptionPosition,
+  CaptionSize,
+  CaptionStyle,
+  Timeline,
+  TimelineScene,
+  VisualFinish,
+} from "./timeline";
 import { generateProceduralSfxFiles, mixAudioTracks } from "./audio";
+import { getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers";
+
+export { getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers";
 
 const execFileAsync = promisify(execFile);
+
+function assertNotAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new Error("Render cancelled by user.");
+  }
+}
 
 export type RenderProgressCallback = (progress: {
   stage: "preparing" | "rendering_scenes" | "mixing_audio" | "concatenating" | "validating" | "completed";
@@ -15,36 +30,6 @@ export type RenderProgressCallback = (progress: {
   percent: number;
   message: string;
 }) => void;
-
-/**
- * Computes a unique cache hash for a scene based on its parameters.
- */
-export function getSceneCacheKey(
-  scene: TimelineScene,
-  width: number,
-  height: number,
-  fps: number,
-  visualPolish = false,
-  visualFinish: VisualFinish = "standard",
-  kineticCaptions = true,
-): string {
-  const payload = {
-    image_hash: scene.asset_hash || scene.image_path,
-    duration: scene.duration_seconds,
-    camera_motion: scene.camera_motion,
-    caption: scene.caption_text,
-    caption_words: kineticCaptions ? scene.caption_words : undefined,
-    motion_graphic: scene.motion_graphic_text,
-    motion_graphics_version: 2,
-    visual_polish: visualPolish,
-    visual_finish: visualFinish,
-    kinetic_captions: kineticCaptions,
-    width,
-    height,
-    fps,
-  };
-  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
-}
 
 /**
  * Maps a visual finish preset into safe FFmpeg filter steps.
@@ -90,8 +75,13 @@ export async function renderSceneChunk({
   cacheDir,
   burnCaptions,
   kineticCaptions = true,
+  captionPosition = "bottom",
+  captionStyle = "box",
+  captionSize = "md",
   visualPolish = false,
   visualFinish = "standard",
+  qualityPreset = "fast",
+  signal,
 }: {
   scene: TimelineScene;
   width: number;
@@ -100,9 +90,15 @@ export async function renderSceneChunk({
   cacheDir: string;
   burnCaptions: boolean;
   kineticCaptions?: boolean;
+  captionPosition?: CaptionPosition;
+  captionStyle?: CaptionStyle;
+  captionSize?: CaptionSize;
   visualPolish?: boolean;
   visualFinish?: VisualFinish;
+  qualityPreset?: string;
+  signal?: AbortSignal | undefined;
 }): Promise<string> {
+  assertNotAborted(signal);
   await fs.mkdir(cacheDir, { recursive: true });
   const cacheKey = getSceneCacheKey(
     scene,
@@ -112,6 +108,10 @@ export async function renderSceneChunk({
     visualPolish,
     visualFinish,
     kineticCaptions,
+    qualityPreset,
+    captionPosition,
+    captionStyle,
+    captionSize,
   );
   const chunkPath = path.join(cacheDir, `chunk_${cacheKey}.mp4`);
 
@@ -158,8 +158,22 @@ export async function renderSceneChunk({
   const isPortrait = height > width;
   if (burnCaptions) {
     const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
-    const fontSize = isPortrait ? Math.round(width * 0.052) : Math.round(height * 0.044);
+    const sizeMultiplier = captionSize === "sm" ? 0.84 : captionSize === "lg" ? 1.2 : 1.0;
+    const baseFontSize = isPortrait ? width * 0.052 : height * 0.044;
+    const fontSize = Math.max(18, Math.round(baseFontSize * sizeMultiplier));
     const bottomMargin = isPortrait ? Math.round(height * 0.17) : Math.round(height * 0.08);
+    const yExpr =
+      captionPosition === "top"
+        ? String(isPortrait ? Math.round(height * 0.14) : Math.round(height * 0.09))
+        : captionPosition === "center"
+          ? "(h-text_h)/2"
+          : `h-text_h-${bottomMargin}`;
+    const styleTokens =
+      captionStyle === "outline"
+        ? "fontcolor=white:bordercolor=black:borderw=6:box=0"
+        : captionStyle === "gold"
+          ? "fontcolor=0xfde047:bordercolor=black:borderw=4:box=1:boxcolor=black@0.68:boxborderw=10"
+          : "fontcolor=white:bordercolor=black:borderw=4:box=1:boxcolor=black@0.52:boxborderw=10";
     const chunks = kineticCaptions && scene.caption_words?.length ? scene.caption_words : null;
 
     if (chunks && chunks.length > 0) {
@@ -170,11 +184,11 @@ export async function renderSceneChunk({
         const startT = Math.max(0, chunk.start).toFixed(2);
         const endT = Math.max(chunk.start + 0.15, chunk.end).toFixed(2);
         const popScale = `if(lt(t-${startT},0.12),${Math.round(fontSize * 0.92)}+${Math.round(fontSize * 0.08)}*((t-${startT})/0.12),${fontSize})`;
-        filterChain += `,drawtext=${fontPrefix}text='${escapedChunk}':fontcolor=white:bordercolor=black:borderw=4:fontsize='${popScale}':x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.52:boxborderw=10:enable='between(t,${startT},${endT})'`;
+        filterChain += `,drawtext=${fontPrefix}text='${escapedChunk}':${styleTokens}:fontsize='${popScale}':x=(w-text_w)/2:y=${yExpr}:enable='between(t,${startT},${endT})'`;
       }
     } else if (scene.caption_text?.trim()) {
       const escapedText = escapeDrawText(scene.caption_text.trim());
-      const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':fontcolor=white:bordercolor=black:borderw=3:fontsize=${fontSize}:x=(w-text_w)/2:y=h-text_h-${bottomMargin}:box=1:boxcolor=black@0.45:boxborderw=8`;
+      const drawTextFilter = `drawtext=${fontPrefix}text='${escapedText}':${styleTokens}:fontsize=${fontSize}:x=(w-text_w)/2:y=${yExpr}`;
       filterChain += `,${drawTextFilter}`;
     }
   }
@@ -242,14 +256,16 @@ export async function renderSceneChunk({
     "-i", scene.image_path,
     "-vf", filterChain,
     "-c:v", "libx264",
-    "-preset", "veryfast",
+    "-preset", qualityPreset,
+    "-threads", "1",
     "-crf", "22",
     "-r", String(fps),
     "-pix_fmt", "yuv420p",
     chunkPath,
   ];
 
-  await execFileAsync("ffmpeg", args);
+  assertNotAborted(signal);
+  await execFileAsync("ffmpeg", args, signal ? { signal } : {});
   return chunkPath;
 }
 
@@ -260,21 +276,33 @@ export async function renderTimeline({
   timeline,
   outputDir,
   onProgress,
+  signal,
 }: {
   timeline: Timeline;
   outputDir: string;
   onProgress?: RenderProgressCallback;
+  signal?: AbortSignal | undefined;
 }): Promise<{
   outputVideoPath: string;
   outputTimelinePath: string;
   durationSeconds: number;
   renderedChunksCount: number;
 }> {
+  assertNotAborted(signal);
   await fs.mkdir(outputDir, { recursive: true });
   const cacheDir = path.join(outputDir, ".render_cache");
   await fs.mkdir(cacheDir, { recursive: true });
 
-  const { width, height, fps, burn_captions } = timeline.settings;
+  const {
+    width,
+    height,
+    fps,
+    burn_captions,
+    quality_preset,
+    caption_position,
+    caption_style,
+    caption_size,
+  } = timeline.settings;
   const scenes = timeline.scenes;
   const totalScenes = scenes.length;
 
@@ -286,6 +314,7 @@ export async function renderTimeline({
 
   // Verify all scene images exist
   for (const scene of scenes) {
+    assertNotAborted(signal);
     try {
       await fs.access(scene.image_path);
     } catch {
@@ -293,18 +322,9 @@ export async function renderTimeline({
     }
   }
 
-  // Render each scene chunk incrementally
-  const chunkPaths: string[] = [];
-  for (let i = 0; i < totalScenes; i++) {
-    const scene = scenes[i]!;
-    onProgress?.({
-      stage: "rendering_scenes",
-      currentScene: i + 1,
-      totalScenes,
-      percent: Math.round(10 + (i / totalScenes) * 65),
-      message: `Rendering scene ${i + 1} of ${totalScenes} (${scene.camera_motion})...`,
-    });
-
+  let completedScenes = 0;
+  const chunkPaths = await mapConcurrentOrdered(scenes, 2, async (scene) => {
+    assertNotAborted(signal);
     const chunk = await renderSceneChunk({
       scene,
       width,
@@ -313,12 +333,26 @@ export async function renderTimeline({
       cacheDir,
       burnCaptions: burn_captions,
       kineticCaptions: timeline.settings.kinetic_captions,
+      captionPosition: caption_position,
+      captionStyle: caption_style,
+      captionSize: caption_size,
       visualPolish: timeline.settings.visual_polish,
       visualFinish: timeline.settings.visual_finish,
+      qualityPreset: quality_preset,
+      signal,
     });
-    chunkPaths.push(chunk);
-  }
+    completedScenes++;
+    onProgress?.({
+      stage: "rendering_scenes",
+      currentScene: completedScenes,
+      totalScenes,
+      percent: Math.round(10 + (completedScenes / totalScenes) * 65),
+      message: `Rendered ${completedScenes} of ${totalScenes} scenes...`,
+    });
+    return chunk;
+  });
 
+  assertNotAborted(signal);
   // Create concat file list
   const concatListPath = path.join(cacheDir, "concat_list.txt");
   const concatContent = chunkPaths.map((p) => `file '${p.replace(/\\/g, "/")}'`).join("\n");
@@ -345,6 +379,7 @@ export async function renderTimeline({
     try {
       const { hookPopPath, whooshPath } = await generateProceduralSfxFiles(
         path.join(cacheDir, "sfx"),
+        signal,
       );
       sfxTracks.push({ file_path: hookPopPath, start_time_seconds: 0.05, volume: 0.3 });
       // Add subtle transition whooshes at scene boundaries (capped for clean mix)
@@ -358,24 +393,28 @@ export async function renderTimeline({
         });
       }
     } catch (sfxErr) {
+      if (signal?.aborted) throw sfxErr;
       console.warn("[renderTimeline] Could not synthesize procedural SFX:", sfxErr);
     }
   }
 
   let finalAudioPath: string | null = null;
   if (voiceoverTrack?.file_path || musicTrack?.file_path || sfxTracks.length > 0) {
+    assertNotAborted(signal);
     const mixedAudioOut = path.join(cacheDir, "mixed_audio.aac");
     finalAudioPath = await mixAudioTracks({
       voiceoverPath: voiceoverTrack?.file_path,
       musicPath: musicTrack?.file_path,
-      musicVolume: musicTrack?.volume ?? 0.12,
+      musicVolume: musicTrack?.volume ?? timeline.settings.music_volume ?? 0.12,
       sfxTracks,
       outputPath: mixedAudioOut,
       targetDuration: timeline.target_duration_seconds,
       audioPolish: timeline.settings.audio_polish,
+      signal,
     });
   }
 
+  assertNotAborted(signal);
   // Concatenate video chunks and merge final audio
   onProgress?.({
     stage: "concatenating",
@@ -396,7 +435,7 @@ export async function renderTimeline({
     finalVideoPath,
   ];
 
-  await execFileAsync("ffmpeg", concatArgs);
+  await execFileAsync("ffmpeg", concatArgs, signal ? { signal } : {});
 
   // Write the canonical timeline.json into the output directory
   const finalTimelinePath = path.join(outputDir, "timeline.json");

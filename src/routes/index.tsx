@@ -8,13 +8,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Turn one idea into an original script, a full storyboard, consistent character images, thumbnails, captions and YouTube metadata — ready to assemble in CapCut.",
+          "Turn one idea into an original script, full storyboard, consistent character visuals, voiceover, rendered MP4 video and YouTube publish pack.",
       },
       { property: "og:title", content: "Time For Growth Studio" },
       {
         property: "og:description",
         content:
-          "Idea to script, storyboard, images, thumbnails, captions and YouTube metadata — ready for CapCut.",
+          "Idea to script, storyboard, images, voiceover, rendered video and YouTube publish pack.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -43,8 +43,8 @@ function Landing() {
       </h1>
       <p className="mt-5 max-w-xl text-sm text-muted-foreground">
         Your AI production team writes the script, storyboards every shot, draws your character
-        consistently, and packages the YouTube upload. You stay in control and finish the edit in
-        CapCut.
+        consistently, renders the final MP4 with voiceover and captions, and publishes straight to
+        your connected YouTube channels.
       </p>
       <Link
         to="/studio"
@@ -64,7 +64,8 @@ function Landing() {
       </div>
 
       <p className="mt-10 text-xs text-muted-foreground">
-        This studio never renders a finished video. It produces the assets you import into CapCut.
+        Render finished MP4 videos directly in the studio or download the complete production asset
+        archive anytime.
       </p>
     </div>
   );

@@ -5,43 +5,19 @@ import {
   type Timeline,
   type TimelineScene,
   type RenderSettings,
-  type CaptionWord,
   createDefaultSettings,
   validateTimeline,
 } from "./timeline";
 import { probeAudio, alignScenesToVoiceover } from "./audio";
 import { inferRenderFinish } from "../visual-styles";
 import { createDefaultMotionGraphicText } from "./motion-graphics";
+import {
+  buildSceneCaptionChunks,
+  parseSubtitleCues,
+  splitNarrationIntoCaptionChunks,
+} from "../subtitles";
 
-/**
- * Splits a scene's narration into crisp 3-5 word kinetic caption chunks
- * spaced proportionally over the scene's local duration (0 .. durationSeconds).
- */
-export function splitNarrationIntoCaptionChunks(
-  text: string,
-  durationSeconds: number,
-  maxWordsPerChunk = 4,
-): CaptionWord[] {
-  const words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  if (!words.length || durationSeconds <= 0) return [];
-
-  const chunks: string[] = [];
-  for (let i = 0; i < words.length; i += maxWordsPerChunk) {
-    chunks.push(words.slice(i, i + maxWordsPerChunk).join(" "));
-  }
-
-  const totalChars = chunks.reduce((sum, c) => sum + Math.max(4, c.length), 0);
-  let cursor = 0;
-  return chunks.map((chunk, idx) => {
-    const share = Math.max(4, chunk.length) / totalChars;
-    const isLast = idx === chunks.length - 1;
-    const len = isLast ? Math.max(0.2, durationSeconds - cursor) : Math.max(0.35, durationSeconds * share);
-    const start = Math.round(cursor * 100) / 100;
-    const end = isLast ? Math.round(durationSeconds * 100) / 100 : Math.round((cursor + len) * 100) / 100;
-    cursor = end;
-    return { word: chunk, start, end };
-  });
-}
+export { splitNarrationIntoCaptionChunks, parseSubtitleCues as parseSrt };
 
 export type ProjectBundleInput = {
   project: {
@@ -78,42 +54,6 @@ export async function getFileHash(filePath: string): Promise<string> {
   } catch {
     return "";
   }
-}
-
-/**
- * Parse an SRT string into an array of caption blocks
- */
-export function parseSrt(srtContent: string): { index: number; start: number; end: number; text: string }[] {
-  const blocks = srtContent.trim().split(/\r?\n\r?\n/);
-  const results: { index: number; start: number; end: number; text: string }[] = [];
-
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (lines.length < 2) continue;
-
-    const index = parseInt(lines[0]!, 10) || results.length + 1;
-    const timeLine = lines[1]!;
-    const timeMatch = timeLine.match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/);
-
-    if (timeMatch) {
-      const start =
-        parseInt(timeMatch[1]!, 10) * 3600 +
-        parseInt(timeMatch[2]!, 10) * 60 +
-        parseInt(timeMatch[3]!, 10) +
-        parseInt(timeMatch[4]!, 10) / 1000;
-
-      const end =
-        parseInt(timeMatch[5]!, 10) * 3600 +
-        parseInt(timeMatch[6]!, 10) * 60 +
-        parseInt(timeMatch[7]!, 10) +
-        parseInt(timeMatch[8]!, 10) / 1000;
-
-      const text = lines.slice(2).join(" ");
-      results.push({ index, start, end, text });
-    }
-  }
-
-  return results;
 }
 
 /**
@@ -196,8 +136,8 @@ export async function buildTimelineFromBundle({
     totalDuration = cursor;
   }
 
-  // Parse captions if available
-  const parsedCaptions = bundle.captions?.srt ? parseSrt(bundle.captions.srt) : [];
+  // Parse captions if available (supports both SRT and WebVTT cues)
+  const parsedCaptions = bundle.captions?.srt ? parseSubtitleCues(bundle.captions.srt) : [];
 
   // Match scenes with local image files
   const scenes: TimelineScene[] = [];
@@ -261,13 +201,23 @@ export async function buildTimelineFromBundle({
     else if (cameraRaw.includes("static")) cameraMotion = "static";
     else if (i % 2 === 1) cameraMotion = "zoom_out";
 
-    // Caption for this scene
-    const matchingCaption = parsedCaptions.find(
-      (c) => (c.start >= ts.start_seconds && c.start < ts.end_seconds) || c.index === sceneNum,
+    // Caption for this scene: use overlapping time-coded voiceover cues when present
+    const matchingCaptions = parsedCaptions.filter(
+      (c) =>
+        (c.end > ts.start_seconds + 0.05 && c.start < ts.end_seconds - 0.05) ||
+        c.index === sceneNum,
     );
-    const captionText = matchingCaption?.text || ts.narration;
+    const captionText =
+      matchingCaptions.map((c) => c.text).join(" ").trim() || ts.narration;
     const captionWords = captionText
-      ? splitNarrationIntoCaptionChunks(captionText, ts.duration_seconds, isShort ? 3 : 5)
+      ? buildSceneCaptionChunks(
+          parsedCaptions,
+          ts.start_seconds,
+          ts.end_seconds,
+          captionText,
+          ts.duration_seconds,
+          isShort ? 3 : 5,
+        )
       : undefined;
 
     const assetHash = matchedImage ? await getFileHash(matchedImage) : "";
@@ -314,7 +264,7 @@ export async function buildTimelineFromBundle({
       id: "background-music",
       type: "music",
       file_path: musicFile,
-      volume: 0.12,
+      volume: settings.music_volume ?? 0.12,
       ducking_factor: 0.08,
       start_time_seconds: 0,
       duration_seconds: totalDuration,

@@ -955,6 +955,27 @@ export async function streamYoutubeThumbnailUpload(
   return (await response.json()) as { items?: unknown[] };
 }
 
+export function buildYoutubeUploadStatus(
+  privacyStatus: "private" | "unlisted" | "public",
+  publishAt?: string,
+) {
+  if (publishAt) {
+    const parsed = new Date(publishAt);
+    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+      throw new Error("Scheduled publish time must be a valid future date and time.");
+    }
+    return {
+      privacyStatus: "private" as const,
+      publishAt: parsed.toISOString(),
+      selfDeclaredMadeForKids: false,
+    };
+  }
+  return {
+    privacyStatus,
+    selfDeclaredMadeForKids: false,
+  };
+}
+
 export async function streamYoutubeVideoUpload(
   userId: string,
   request: Request,
@@ -963,6 +984,7 @@ export async function streamYoutubeVideoUpload(
     description: string;
     tags: string[];
     privacyStatus: "private" | "unlisted" | "public";
+    publishAt?: string;
     youtubeChannelId?: string;
   },
 ) {
@@ -978,6 +1000,7 @@ export async function streamYoutubeVideoUpload(
   if (!contentType.startsWith("video/")) throw new Error("Upload a supported video file.");
   if (!request.body) throw new Error("The video upload body is empty.");
 
+  const statusPayload = buildYoutubeUploadStatus(input.privacyStatus, input.publishAt);
   const { accessToken } = await getAccessToken(userId, input.youtubeChannelId);
   const startResponse = await fetch(
     "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
@@ -991,7 +1014,7 @@ export async function streamYoutubeVideoUpload(
       },
       body: JSON.stringify({
         snippet: { title: input.title, description: input.description, tags: input.tags },
-        status: { privacyStatus: input.privacyStatus },
+        status: statusPayload,
       }),
     },
   );
@@ -1011,4 +1034,86 @@ export async function streamYoutubeVideoUpload(
   if (!uploadResponse.ok)
     throw await readGoogleError(uploadResponse, "YouTube video upload failed.");
   return (await uploadResponse.json()) as { id: string; snippet?: { title?: string } };
+}
+
+export async function publishLocalVideoToYoutube(
+  userId: string,
+  localVideoPath: string,
+  input: {
+    title: string;
+    description: string;
+    tags: string[];
+    privacyStatus: "private" | "unlisted" | "public";
+    publishAt?: string;
+    youtubeChannelId?: string;
+    thumbnailBytes?: { bytes: Uint8Array; contentType: "image/png" | "image/jpeg" };
+  },
+) {
+  const fs = await import("node:fs/promises");
+  const { createReadStream } = await import("node:fs");
+  const { Readable } = await import("node:stream");
+
+  const stat = await fs.stat(localVideoPath);
+  if (!stat.isFile() || stat.size < 1 || stat.size > 2 * 1024 * 1024 * 1024) {
+    throw new Error("Rendered video file is missing or exceeds YouTube's 2 GB limit.");
+  }
+
+  const statusPayload = buildYoutubeUploadStatus(input.privacyStatus, input.publishAt);
+  const { accessToken } = await getAccessToken(userId, input.youtubeChannelId);
+
+  const startResponse = await fetch(
+    "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": "video/mp4",
+        "X-Upload-Content-Length": String(stat.size),
+      },
+      body: JSON.stringify({
+        snippet: { title: input.title, description: input.description, tags: input.tags },
+        status: statusPayload,
+      }),
+    },
+  );
+  if (!startResponse.ok)
+    throw await readGoogleError(startResponse, "Could not start the YouTube upload.");
+  const uploadUrl = startResponse.headers.get("location");
+  if (!uploadUrl || new URL(uploadUrl).host !== "www.googleapis.com") {
+    throw new Error("Google did not return a valid YouTube upload URL.");
+  }
+
+  const webStream = Readable.toWeb(createReadStream(localVideoPath)) as ReadableStream<Uint8Array>;
+  const uploadResponse = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "video/mp4", "Content-Length": String(stat.size) },
+    body: webStream,
+    duplex: "half",
+  } as RequestInit & { duplex: "half" });
+  if (!uploadResponse.ok)
+    throw await readGoogleError(uploadResponse, "YouTube video upload failed.");
+
+  const uploaded = (await uploadResponse.json()) as { id: string; snippet?: { title?: string } };
+  let thumbnailAttached = false;
+  if (uploaded.id && input.thumbnailBytes && input.thumbnailBytes.bytes.byteLength <= 2 * 1024 * 1024) {
+    const thumbResp = await fetch(
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(uploaded.id)}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": input.thumbnailBytes.contentType,
+          "Content-Length": String(input.thumbnailBytes.bytes.byteLength),
+        },
+        body: input.thumbnailBytes.bytes.buffer.slice(
+          input.thumbnailBytes.bytes.byteOffset,
+          input.thumbnailBytes.bytes.byteOffset + input.thumbnailBytes.bytes.byteLength,
+        ) as ArrayBuffer,
+      },
+    );
+    thumbnailAttached = thumbResp.ok;
+  }
+
+  return { video: uploaded, thumbnailAttached };
 }

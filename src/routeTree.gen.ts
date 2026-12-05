@@ -21,6 +21,7 @@ import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-imag
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
+import { Route as ApiYoutubePublishRenderRouteImport } from './routes/api/youtube/publish-render'
 import { Route as ApiYoutubeThumbnailRouteImport } from './routes/api/youtube/thumbnail'
 import { Route as ApiYoutubeUploadRouteImport } from './routes/api/youtube/upload'
 import { Route as ApiPublicHooksPipelineTickRouteImport } from './routes/api/public/hooks/pipeline-tick'
@@ -86,6 +87,11 @@ const AuthenticatedProjectsIdRoute = AuthenticatedProjectsIdRouteImport.update({
   path: '/projects/$id',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const ApiYoutubePublishRenderRoute = ApiYoutubePublishRenderRouteImport.update({
+  id: '/api/youtube/publish-render',
+  path: '/api/youtube/publish-render',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiYoutubeThumbnailRoute = ApiYoutubeThumbnailRouteImport.update({
   id: '/api/youtube/thumbnail',
   path: '/api/youtube/thumbnail',
@@ -125,6 +131,7 @@ export interface FileRoutesByFullPath {
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
@@ -143,6 +150,7 @@ export interface FileRoutesByTo {
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
@@ -163,6 +171,7 @@ export interface FileRoutesById {
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
   '/api/public/hooks/pipeline-tick': typeof ApiPublicHooksPipelineTickRoute
@@ -183,6 +192,7 @@ export interface FileRouteTypes {
     | '/api/generate-music'
     | '/api/render-video'
     | '/projects/$id'
+    | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
     | '/api/public/hooks/pipeline-tick'
@@ -201,6 +211,7 @@ export interface FileRouteTypes {
     | '/api/generate-music'
     | '/api/render-video'
     | '/projects/$id'
+    | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
     | '/api/public/hooks/pipeline-tick'
@@ -220,6 +231,7 @@ export interface FileRouteTypes {
     | '/api/generate-music'
     | '/api/render-video'
     | '/_authenticated/projects/$id'
+    | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
     | '/api/public/hooks/pipeline-tick'
@@ -234,6 +246,7 @@ export interface RootRouteChildren {
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
   ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
   ApiRenderVideoRoute: typeof ApiRenderVideoRoute
+  ApiYoutubePublishRenderRoute: typeof ApiYoutubePublishRenderRoute
   ApiYoutubeThumbnailRoute: typeof ApiYoutubeThumbnailRoute
   ApiYoutubeUploadRoute: typeof ApiYoutubeUploadRoute
   ApiPublicHooksPipelineTickRoute: typeof ApiPublicHooksPipelineTickRoute
@@ -327,6 +340,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/api/youtube/publish-render': {
+      id: '/api/youtube/publish-render'
+      path: '/api/youtube/publish-render'
+      fullPath: '/api/youtube/publish-render'
+      preLoaderRoute: typeof ApiYoutubePublishRenderRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/youtube/thumbnail': {
       id: '/api/youtube/thumbnail'
       path: '/api/youtube/thumbnail'
@@ -393,6 +413,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiGenerateImageRoute: ApiGenerateImageRoute,
   ApiGenerateMusicRoute: ApiGenerateMusicRoute,
   ApiRenderVideoRoute: ApiRenderVideoRoute,
+  ApiYoutubePublishRenderRoute: ApiYoutubePublishRenderRoute,
   ApiYoutubeThumbnailRoute: ApiYoutubeThumbnailRoute,
   ApiYoutubeUploadRoute: ApiYoutubeUploadRoute,
   ApiPublicHooksPipelineTickRoute: ApiPublicHooksPipelineTickRoute,

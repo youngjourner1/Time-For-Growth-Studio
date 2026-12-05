@@ -34,6 +34,8 @@ See [`.env.example`](./.env.example) for the variable names. `SUPABASE_URL`, `SU
 
 Apply the numbered SQL migrations in `drizzle/migrations` to the same Supabase project, in numeric order, including `0002_pipeline_security_reliability.sql`, `0004_youtube_connection.sql`, and `0005_generated_voiceover_audio.sql`. Back up production data before applying schema changes. Migration `0002` adds fenced background-job locks, persistent rate limiting, AI-output checkpoints, a unique caption constraint, and the private `generated-assets` Storage bucket. Migration `0004` creates a server-only table for encrypted YouTube refresh tokens. Migration `0005` allows private WAV voiceover assets in the existing bucket. These migrations assume migrations `0000` and `0001` have already run.
 
+Migration `0007_v2_evidence_rights_foundation.sql` adds the evidence, source snapshot, claim evidence, media asset, rights, and publishing-blocker foundation. Apply it before entering data or relying on publishing-blocker checks. Existing projects remain readable until it is applied; the Sources & Rights tab reports empty foundation records until the migration is available.
+
 The application uses Supabase SQL migrations as its deployment source of truth. `drizzle/schema.ts` is not a complete representation of the production schema, so do not run `drizzle-kit generate` against it to modify production tables. `LOVABLE_DB_MIGRATION_URL` is only for migration tooling where applicable.
 
 ## YouTube channel connection
@@ -74,6 +76,8 @@ Voiceover generation is available from the Render tab when an OpenRouter audio-o
 The Render tab can also generate a 30-second instrumental soundtrack with the configured Gemini key and selected Lyria model, then loop and fade it to fit the video. This requires an enabled Gemini key in Settings and may incur provider charges. Audio polish uses local FFmpeg to reduce noise, balance voice loudness, duck music under narration, and fade the music. Optional visual polish adds subtle color/sharpness adjustments; AI motion graphics uses a configured text model to create short, scene-timed callouts. AI generation options are explicit and may incur provider charges. Each render is saved as a separate file.
 
 The CapCut download is a ZIP bundle of scripts, storyboard data, prompts, metadata, QC output, captions, and available stored images. It is **not a native CapCut project file**. Voiceover audio is not packaged in the ZIP. Scene timing is estimated from narration length; accurate audio-synchronised captions require transcription. Automated fact-checking is currently source-triage and does not browse the web or independently verify sources. Review flagged claims before publishing.
+
+The evidence-and-rights foundation adds review-only source snapshot, claim-evidence, media asset, rights, and publishing-blocker records. It does not make external research or media downloads automatic. Review these records and their blockers before publishing.
 
 ## Security notes
 

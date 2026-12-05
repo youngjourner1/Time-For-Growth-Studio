@@ -7,6 +7,7 @@ import {
   logUsage,
   loadCheckpoint,
   saveCheckpoint,
+  formatRepairInstructions,
 } from "./pipeline.functions";
 import { callJson } from "./ai.server";
 
@@ -56,7 +57,7 @@ export async function runStandaloneShortHookCore({
   data,
 }: {
   context: CoreCtx;
-  data: { projectId: string; force?: boolean };
+  data: { projectId: string; force?: boolean; repairInstructions?: string[] };
 }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
   let usedProvider: { name: string; model: string } | undefined;
@@ -126,7 +127,7 @@ export async function runStandaloneShortScriptCore({
   data,
 }: {
   context: CoreCtx;
-  data: { projectId: string; force?: boolean };
+  data: { projectId: string; force?: boolean; repairInstructions?: string[] };
 }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
   const hookData = ((ctx.project.pipeline ?? {}) as any).short_hook as StandaloneShortHookOutput | undefined;
@@ -141,7 +142,7 @@ export async function runStandaloneShortScriptCore({
     out = await callJson<StandaloneShortScriptOutput>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${brand(ctx)} You are an elite short-form scriptwriter. You write spoken, conversational, ultra-engaging scripts for YouTube Shorts and TikTok. Spoken rate is ~2.4 words/sec. A 50-second video requires 110-135 words. Every word must earn its place.`,
+      instructions: `${brand(ctx)} You are an elite short-form scriptwriter. You write spoken, conversational, ultra-engaging scripts for YouTube Shorts and TikTok. Spoken rate is ~2.4 words/sec. A 50-second video requires 110-135 words. Every word must earn its place.${formatRepairInstructions(data.repairInstructions)}`,
       input: `Write the complete voiceover script for a 45-55 second vertical short.
 Topic: "${ctx.project.topic}"
 Hook Angle: ${hookData?.angle ?? "Curiosity-driven psychological shift"}
@@ -201,7 +202,7 @@ Requirements:
     await logUsage(context.supabase, context.userId, data.projectId, "short_script", usedProvider);
   }
 
-  // Save into the scripts table so the existing Script editor and CapCut export can read it!
+  // Save into the scripts table so the existing Script editor and export pack can read it!
   const { data: existingScript } = await context.supabase
     .from("scripts")
     .select("id")
@@ -238,7 +239,7 @@ export async function runStandaloneShortStoryboardCore({
   data,
 }: {
   context: CoreCtx;
-  data: { projectId: string; force?: boolean };
+  data: { projectId: string; force?: boolean; repairInstructions?: string[] };
 }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
   const { data: scriptRow } = await context.supabase
@@ -261,7 +262,7 @@ export async function runStandaloneShortStoryboardCore({
     out = await callJson<StandaloneShortStoryboardOutput>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${visualBrand(ctx)} You are a world-class vertical storyboard artist and visual director. You create 9:16 aspect ratio vertical image prompts for AI image generators (such as Google Flow or DALL-E) that maintain character identity, high visual contrast, and cinematic motion.`,
+      instructions: `${visualBrand(ctx)} You are a world-class vertical storyboard artist and visual director. You create 9:16 aspect ratio vertical image prompts for AI image generators (such as Google Flow or DALL-E) that maintain character identity, high visual contrast, and cinematic motion.${formatRepairInstructions(data.repairInstructions)}`,
       input: `Break this 60s vertical script into 5 to 7 high-impact visual scenes.
 Full Voiceover Script:
 ${scriptText}
@@ -369,7 +370,7 @@ export async function runStandaloneShortMetadataCore({
   data,
 }: {
   context: CoreCtx;
-  data: { projectId: string; force?: boolean };
+  data: { projectId: string; force?: boolean; repairInstructions?: string[] };
 }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
   const { data: scriptRow } = await context.supabase
@@ -396,7 +397,7 @@ export async function runStandaloneShortMetadataCore({
     out = await callJson<StandaloneShortMetadataOutput>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${brand(ctx)} You are a viral growth strategist for short-form video (YouTube Shorts, Instagram Reels, TikTok). You know how the algorithm ranks titles, hashtags, and engagement hooks.`,
+      instructions: `${brand(ctx)} You are a short-form metadata editor. Write accurate, useful descriptions and titles that match the actual content; do not make unsupported promises or use sensational or policy-inappropriate language.${formatRepairInstructions(data.repairInstructions)}`,
       input: `Generate the metadata pack for this 60s vertical video.
 Topic: "${ctx.project.topic}"
 Script: "${scriptRow?.body ?? ctx.project.topic}"
@@ -460,7 +461,7 @@ Requirements:
     .upsert(metaPayload as any, { onConflict: "project_id" });
   if (metaError) throw new Error(`Could not save metadata: ${metaError.message}`);
 
-  // Also package as a short package inside pipeline.shorts so the Shorts tab & CapCut ZIP work seamlessly
+  // Also package as a short package inside pipeline.shorts so the Shorts tab & asset ZIP work seamlessly
   const shortScenes = (scenesRows ?? []).map((s) => ({
     scene_number: s.scene_number,
     duration_seconds: s.duration_seconds,
@@ -556,6 +557,14 @@ export async function runStandaloneShortQCCore({
     context.supabase.from("metadata").select("*").eq("project_id", data.projectId).maybeSingle(),
     context.supabase.from("captions").select("id,srt").eq("project_id", data.projectId).maybeSingle(),
   ]);
+  if (
+    scriptResult.error ||
+    scenesResult.error ||
+    metadataResult.error ||
+    captionsResult.error
+  ) {
+    throw new Error("Could not load all inputs required for the short-form quality check.");
+  }
 
   type Finding = { area: string; verdict: "PASS" | "WARN" | "FAIL"; note: string };
   const findings: Finding[] = [];
@@ -611,8 +620,43 @@ export async function runStandaloneShortQCCore({
     findings.push({ area: "Captions", verdict: "PASS", note: "Timed subtitle file is generated." });
   }
 
+  let reviewProvider: { name: string; model: string } | undefined;
+  const editorialReview = await callJson<{ findings: Finding[] }>({
+    userId: context.userId,
+    supabase: context.supabase,
+    instructions: `${brand(ctx)} Review this short for viewer satisfaction, originality, truthful packaging, and advertiser-consciousness. Judge context rather than keywords. Flag only specific, actionable concerns about graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, profanity, misleading claims, or sensitive-event exploitation. This is an editorial preflight, not a platform policy determination or monetization guarantee.`,
+    input: `SCRIPT:\n${(script?.body ?? "").slice(0, 5000)}\n\nTITLE: ${meta?.selected_title ?? ""}\nDESCRIPTION: ${(meta?.description ?? "").slice(0, 1000)}\n\nReview whether it makes a truthful promise, develops one useful idea, delivers a satisfying payoff, and avoids filler. Return findings only for specific issues; otherwise return one PASS finding.`,
+    schemaName: "standalone_short_editorial_review",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["findings"],
+      properties: {
+        findings: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["area", "verdict", "note"],
+            properties: {
+              area: { type: "string" },
+              verdict: { type: "string", enum: ["PASS", "WARN", "FAIL"] },
+              note: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+    effort: "low",
+    onProvider: (provider) => {
+      reviewProvider = provider;
+    },
+  });
+  findings.push(...editorialReview.findings);
+  await logUsage(context.supabase, context.userId, data.projectId, "short_editorial_review", reviewProvider);
+
   const hasIssues = findings.some((f) => f.verdict !== "PASS");
-  const status = hasIssues ? "NEEDS_ATTENTION" : "READY_FOR_CAPCUT";
+  const status = hasIssues ? "NEEDS_ATTENTION" : "READY_TO_RENDER";
 
   const { data: latestQC, error: latestQcError } = await context.supabase
     .from("quality_checks")
@@ -646,7 +690,7 @@ export async function runStandaloneShortQCCore({
   let projectUpdate = context.supabase
     .from("projects")
     .update({
-      status: status === "READY_FOR_CAPCUT" ? "ready" : "needs_attention",
+      status: status === "READY_TO_RENDER" ? "ready" : "needs_attention",
       updated_at: new Date().toISOString(),
     })
     .eq("id", data.projectId);

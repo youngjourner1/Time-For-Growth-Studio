@@ -8,6 +8,7 @@ const uploadMetadata = z.object({
   description: z.string().max(5000),
   tags: z.array(z.string().trim().min(1).max(100)).max(30),
   privacyStatus: z.enum(["private", "unlisted", "public"]),
+  publishAt: z.string().datetime().optional(),
   youtubeChannelId: z.string().min(1).max(64).optional(),
 });
 
@@ -53,9 +54,10 @@ export const Route = createFileRoute("/api/youtube/upload")({
 
         try {
           const { streamYoutubeVideoUpload } = await import("@/lib/youtube.server");
-          const { youtubeChannelId, ...uploadDetails } = metadata;
+          const { youtubeChannelId, publishAt, ...uploadDetails } = metadata;
           const video = await streamYoutubeVideoUpload(userId, request, {
             ...uploadDetails,
+            ...(publishAt === undefined ? {} : { publishAt }),
             ...(youtubeChannelId === undefined ? {} : { youtubeChannelId }),
           });
           return Response.json({ ok: true, video }, { headers: { "Cache-Control": "no-store" } });

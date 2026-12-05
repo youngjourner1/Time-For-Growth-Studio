@@ -17,6 +17,9 @@ import {
   Sliders,
   Sparkles,
   Plus,
+  Youtube,
+  X,
+  Calendar,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.functions";
@@ -24,6 +27,7 @@ import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { EDGE_TTS_VOICES, type EdgeTtsVoiceId } from "@/lib/edge-tts-voices";
 import { getAiProviderStatus, getProjectBundle } from "@/lib/studio.functions";
+import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
 
 type Scene = {
   id: string;
@@ -78,6 +82,9 @@ export function RenderVideoTab({
   scenes,
   isShort,
   initialVoiceover,
+  channelId,
+  defaultMetadata,
+  hasProjectThumbnail = false,
 }: {
   projectId: string;
   projectTitle: string;
@@ -87,14 +94,27 @@ export function RenderVideoTab({
     audio_url?: string | null;
     voice?: string | null;
   } | null;
+  channelId?: string | null;
+  defaultMetadata?: {
+    selected_title?: string | null;
+    description?: string | null;
+    tags?: string[] | null;
+  } | null;
+  hasProjectThumbnail?: boolean;
 }) {
   const queueVoiceover = useServerFn(startBackgroundVoiceover);
   const readBackgroundStatus = useServerFn(getBackgroundStatus);
   const loadProjectBundle = useServerFn(getProjectBundle);
   const loadAiProviderStatus = useServerFn(getAiProviderStatus);
+  const fetchYtStatus = useServerFn(getYoutubeConnectionStatus);
   const { data: aiProviderStatus } = useQuery({
     queryKey: ["ai-provider-status"],
     queryFn: () => loadAiProviderStatus(),
+    staleTime: 60_000,
+  });
+  const { data: ytStatus } = useQuery({
+    queryKey: ["youtube-connection"],
+    queryFn: () => fetchYtStatus(),
     staleTime: 60_000,
   });
   const voiceProvider = aiProviderStatus?.audioProvider === "gemini" ? "gemini" : "openrouter";
@@ -133,24 +153,58 @@ export function RenderVideoTab({
     }
   }, [scenes]);
 
-  // Per-scene camera motion overrides
+  // Per-scene camera motion, narration, and duration overrides
   const [sceneCameraMotions, setSceneCameraMotions] = useState<Record<number, string>>({});
-
-  // Per-scene custom narration/caption overrides
   const [sceneNarrations, setSceneNarrations] = useState<Record<number, string>>({});
+  const [sceneDurations, setSceneDurations] = useState<Record<number, string>>({});
 
   // Render settings
   const [aspectRatio, setAspectRatio] = useState<"16:9" | "9:16">(isShort ? "9:16" : "16:9");
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [qualityPreset, setQualityPreset] = useState<"fast" | "medium">("fast");
   const [audioPolish, setAudioPolish] = useState(true);
+  const [musicVolume, setMusicVolume] = useState(0.12);
   const [visualPolish, setVisualPolish] = useState(true);
   const [aiMotionGraphics, setAiMotionGraphics] = useState(false);
   const [kineticCaptions, setKineticCaptions] = useState(true);
+  const [captionPosition, setCaptionPosition] = useState<"bottom" | "center" | "top">("bottom");
+  const [captionStyle, setCaptionStyle] = useState<"box" | "outline" | "gold">("box");
+  const [captionSize, setCaptionSize] = useState<"sm" | "md" | "lg">("md");
   const [autoSfx, setAutoSfx] = useState(false);
   const [visualFinish, setVisualFinish] = useState<
     "standard" | "minimal_crisp" | "warm_paper" | "retro_tv" | "survival_noir"
   >("standard");
+
+  // Direct YouTube Publish state for completed renders
+  const ytConnections = ytStatus?.connections ?? [];
+  const defaultLinkedChannel =
+    ytConnections.find((c) => channelId && c.linkedStudioChannelId === channelId)?.channelId ??
+    ytConnections.find((c) => c.isActive)?.channelId ??
+    ytConnections[0]?.channelId ??
+    "";
+  const [pubChannelId, setPubChannelId] = useState("");
+  const [pubTitle, setPubTitle] = useState(() =>
+    (defaultMetadata?.selected_title || projectTitle || "").slice(0, 100),
+  );
+  const [pubDesc, setPubDesc] = useState(() => (defaultMetadata?.description || "").slice(0, 5000));
+  const [pubTagsText, setPubTagsText] = useState(() => (defaultMetadata?.tags ?? []).join(", "));
+  const [pubPrivacy, setPubPrivacy] = useState<"private" | "unlisted" | "public">("private");
+  const [pubScheduleAt, setPubScheduleAt] = useState("");
+  const [pubAttachThumb, setPubAttachThumb] = useState(hasProjectThumbnail);
+  const [isPublishingYt, setIsPublishingYt] = useState(false);
+  const [ytPublishResult, setYtPublishResult] = useState<{
+    videoId: string;
+    thumbnailAttached: boolean;
+    scheduledFor?: string;
+  } | null>(null);
+  const [ytPublishError, setYtPublishError] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+
+  useEffect(() => {
+    if (!pubChannelId && defaultLinkedChannel) {
+      setPubChannelId(defaultLinkedChannel);
+    }
+  }, [defaultLinkedChannel, pubChannelId]);
 
   // Job and rendering execution state
   const [activeJob, setActiveJob] = useState<RenderJob | null>(null);
@@ -610,9 +664,13 @@ export function RenderVideoTab({
       formData.append("burnCaptions", String(burnCaptions));
       formData.append("qualityPreset", qualityPreset);
       formData.append("audioPolish", String(audioPolish));
+      formData.append("musicVolume", String(musicVolume));
       formData.append("visualPolish", String(visualPolish));
       formData.append("aiMotionGraphics", String(aiMotionGraphics));
       formData.append("kineticCaptions", String(kineticCaptions));
+      formData.append("captionPosition", captionPosition);
+      formData.append("captionStyle", captionStyle);
+      formData.append("captionSize", captionSize);
       formData.append("autoSfx", String(autoSfx));
       formData.append("visualFinish", visualFinish);
       formData.append("scene_count", String(editableScenes.length));
@@ -625,7 +683,7 @@ export function RenderVideoTab({
         formData.append("music", musicFile);
       }
 
-      // Append custom scene images, narration text, and camera motion overrides
+      // Append custom scene images, narration text, duration, and camera motion overrides
       editableScenes.forEach((s) => {
         const customImg = customImages[s.scene_number];
         if (customImg) {
@@ -637,6 +695,10 @@ export function RenderVideoTab({
         }
         const camera = sceneCameraMotions[s.scene_number] ?? s.camera ?? "zoom_in";
         formData.append(`scene_camera_${s.scene_number}`, camera);
+        const customDur = sceneDurations[s.scene_number];
+        if (customDur && customDur.trim()) {
+          formData.append(`scene_duration_${s.scene_number}`, customDur.trim());
+        }
       });
 
       const response = await fetch("/api/render-video", {
@@ -652,6 +714,9 @@ export function RenderVideoTab({
       if (!response.ok || !result?.ok) {
         throw new Error(result?.error || "Failed to start rendering process.");
       }
+
+      setYtPublishResult(null);
+      setYtPublishError(null);
 
       // Initial active job setup and start polling
       setActiveJob({
@@ -726,17 +791,49 @@ export function RenderVideoTab({
               <Video className="h-4 w-4 text-primary" />
               Render Job: {activeJob.id}
             </h3>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${
-                activeJob.status === "completed"
-                  ? "bg-emerald-500/20 text-emerald-400"
-                  : activeJob.status === "failed"
-                    ? "bg-destructive/20 text-destructive"
-                    : "bg-primary/20 text-primary animate-pulse"
-              }`}
-            >
-              {activeJob.status.replace("_", " ")}
-            </span>
+            <div className="flex items-center gap-2">
+              {(activeJob.status === "queued" ||
+                activeJob.status === "preparing" ||
+                activeJob.status === "rendering" ||
+                activeJob.status === "mixing_audio" ||
+                activeJob.status === "concatenating") && (
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={async () => {
+                    setIsCancelling(true);
+                    try {
+                      const { data: sData } = await supabase.auth.getSession();
+                      const tok = sData.session?.access_token;
+                      if (!tok) return;
+                      const resp = await fetch(
+                        `/api/render-video?action=cancel&jobId=${encodeURIComponent(activeJob.id)}`,
+                        { method: "POST", headers: { Authorization: `Bearer ${tok}` } },
+                      );
+                      const body = await resp.json().catch(() => null);
+                      if (body?.job) setActiveJob(body.job);
+                      await fetchRecentJobs();
+                    } finally {
+                      setIsCancelling(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1 text-[11px] font-semibold text-destructive hover:bg-destructive/20 disabled:opacity-50"
+                >
+                  <X className="h-3 w-3" /> {isCancelling ? "Cancelling..." : "Cancel"}
+                </button>
+              )}
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider ${
+                  activeJob.status === "completed"
+                    ? "bg-emerald-500/20 text-emerald-400"
+                    : activeJob.status === "failed" || activeJob.status === "cancelled"
+                      ? "bg-destructive/20 text-destructive"
+                      : "bg-primary/20 text-primary animate-pulse"
+                }`}
+              >
+                {activeJob.status.replace("_", " ")}
+              </span>
+            </div>
           </div>
 
           {/* Progress Bar */}
@@ -753,7 +850,7 @@ export function RenderVideoTab({
             </div>
           </div>
 
-          {/* Video Preview when completed */}
+          {/* Video Preview & Direct YouTube Publish when completed */}
           {activeJob.status === "completed" && (
             <div className="mt-5 space-y-4">
               <div className="overflow-hidden rounded-lg border border-border bg-black shadow-lg">
@@ -778,6 +875,214 @@ export function RenderVideoTab({
                 >
                   <Download className="h-4 w-4" /> Download Final Video (.mp4)
                 </a>
+              </div>
+
+              {/* One-Click Direct YouTube Publishing */}
+              <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Youtube className="h-4 w-4 text-red-500" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider">
+                      Publish Directly to YouTube
+                    </h4>
+                  </div>
+                  {ytConnections.length === 0 && (
+                    <span className="text-[11px] text-amber-400">
+                      Connect a channel on the YouTube page first
+                    </span>
+                  )}
+                </div>
+
+                {ytConnections.length > 0 && (
+                  <div className="grid gap-3">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="grid gap-1 text-xs">
+                        <span className="text-[11px] text-muted-foreground">Target YouTube channel</span>
+                        <select
+                          value={pubChannelId || defaultLinkedChannel}
+                          onChange={(e) => setPubChannelId(e.target.value)}
+                          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                        >
+                          {ytConnections.map((c) => (
+                            <option key={c.channelId} value={c.channelId}>
+                              {c.channelTitle}
+                              {channelId && c.linkedStudioChannelId === channelId
+                                ? " (Linked to channel)"
+                                : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        <span className="text-[11px] text-muted-foreground">Visibility</span>
+                        <select
+                          value={pubScheduleAt ? "private" : pubPrivacy}
+                          disabled={Boolean(pubScheduleAt)}
+                          onChange={(e) =>
+                            setPubPrivacy(e.target.value as "private" | "unlisted" | "public")
+                          }
+                          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs disabled:opacity-60"
+                        >
+                          <option value="private">Private</option>
+                          <option value="unlisted">Unlisted</option>
+                          <option value="public">Public</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-[11px] text-muted-foreground">Video title</span>
+                      <input
+                        value={pubTitle}
+                        onChange={(e) => setPubTitle(e.target.value)}
+                        maxLength={100}
+                        className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                        placeholder="YouTube title"
+                      />
+                    </label>
+
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-[11px] text-muted-foreground">Description</span>
+                      <textarea
+                        rows={2}
+                        value={pubDesc}
+                        onChange={(e) => setPubDesc(e.target.value)}
+                        maxLength={5000}
+                        className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                      />
+                    </label>
+
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="grid gap-1 text-xs">
+                        <span className="text-[11px] text-muted-foreground">
+                          Tags (comma-separated)
+                        </span>
+                        <input
+                          value={pubTagsText}
+                          onChange={(e) => setPubTagsText(e.target.value)}
+                          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                        />
+                      </label>
+                      <label className="grid gap-1 text-xs">
+                        <span className="text-[11px] text-muted-foreground flex items-center gap-1">
+                          <Calendar className="h-3 w-3" /> Schedule publish (optional)
+                        </span>
+                        <input
+                          type="datetime-local"
+                          value={pubScheduleAt}
+                          onChange={(e) => setPubScheduleAt(e.target.value)}
+                          className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={pubAttachThumb}
+                          disabled={!hasProjectThumbnail}
+                          onChange={(e) => setPubAttachThumb(e.target.checked)}
+                          className="rounded border-border h-3.5 w-3.5"
+                        />
+                        <span className={!hasProjectThumbnail ? "text-muted-foreground" : ""}>
+                          Attach project thumbnail{" "}
+                          {!hasProjectThumbnail && "(generate one on Thumbnails tab first)"}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isPublishingYt || !pubTitle.trim()}
+                        onClick={async () => {
+                          setIsPublishingYt(true);
+                          setYtPublishError(null);
+                          setYtPublishResult(null);
+                          try {
+                            const { data: sData } = await supabase.auth.getSession();
+                            const tok = sData.session?.access_token;
+                            if (!tok) throw new Error("Sign in again before publishing.");
+                            const selectedChannelId = pubChannelId || defaultLinkedChannel;
+                            const isoSchedule = pubScheduleAt
+                              ? new Date(pubScheduleAt).toISOString()
+                              : undefined;
+                            const tags = pubTagsText
+                              .split(",")
+                              .map((t) => t.trim())
+                              .filter(Boolean)
+                              .slice(0, 30);
+                            const resp = await fetch("/api/youtube/publish-render", {
+                              method: "POST",
+                              headers: {
+                                "Content-Type": "application/json",
+                                Authorization: `Bearer ${tok}`,
+                              },
+                              body: JSON.stringify({
+                                projectId,
+                                jobId: activeJob.id,
+                                title: pubTitle.trim(),
+                                description: pubDesc,
+                                tags,
+                                privacyStatus: isoSchedule ? "private" : pubPrivacy,
+                                ...(isoSchedule ? { publishAt: isoSchedule } : {}),
+                                ...(selectedChannelId ? { youtubeChannelId: selectedChannelId } : {}),
+                                attachThumbnail: pubAttachThumb,
+                              }),
+                            });
+                            const resBody = await resp.json().catch(() => null);
+                            if (!resp.ok || !resBody?.ok) {
+                              throw new Error(resBody?.error || "YouTube publish failed.");
+                            }
+                            setYtPublishResult({
+                              videoId: resBody.video?.id ?? "",
+                              thumbnailAttached: Boolean(resBody.thumbnailAttached),
+                              ...(isoSchedule ? { scheduledFor: isoSchedule } : {}),
+                            });
+                          } catch (err) {
+                            setYtPublishError(
+                              err instanceof Error ? err.message : "Could not publish to YouTube.",
+                            );
+                          } finally {
+                            setIsPublishingYt(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {isPublishingYt ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading to YouTube...
+                          </>
+                        ) : (
+                          <>
+                            <Youtube className="h-3.5 w-3.5" />{" "}
+                            {pubScheduleAt ? "Schedule on YouTube" : "Publish Rendered MP4"}
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {ytPublishError && (
+                      <p className="text-xs text-destructive">{ytPublishError}</p>
+                    )}
+                    {ytPublishResult && (
+                      <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-300">
+                        Uploaded to YouTube (ID:{" "}
+                        <a
+                          href={`https://studio.youtube.com/video/${ytPublishResult.videoId}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline font-mono"
+                        >
+                          {ytPublishResult.videoId}
+                        </a>
+                        )
+                        {ytPublishResult.thumbnailAttached ? " · Thumbnail attached" : ""}
+                        {ytPublishResult.scheduledFor
+                          ? ` · Scheduled for ${new Date(ytPublishResult.scheduledFor).toLocaleString()}`
+                          : ""}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1114,6 +1419,67 @@ export function RenderVideoTab({
                   </span>
                 </span>
               </label>
+
+              {burnCaptions && (
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-border/60">
+                  <label className="grid gap-1 text-[11px]">
+                    <span className="text-muted-foreground">Caption Position</span>
+                    <select
+                      value={captionPosition}
+                      onChange={(e) =>
+                        setCaptionPosition(e.target.value as "bottom" | "center" | "top")
+                      }
+                      className="rounded border border-border bg-card px-2 py-1 text-xs"
+                    >
+                      <option value="bottom">Bottom Safe</option>
+                      <option value="center">Center Pop</option>
+                      <option value="top">Top Hook</option>
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px]">
+                    <span className="text-muted-foreground">Caption Style</span>
+                    <select
+                      value={captionStyle}
+                      onChange={(e) =>
+                        setCaptionStyle(e.target.value as "box" | "outline" | "gold")
+                      }
+                      className="rounded border border-border bg-card px-2 py-1 text-xs"
+                    >
+                      <option value="box">Clean Box</option>
+                      <option value="outline">Bold Outline</option>
+                      <option value="gold">Gold Highlight</option>
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px]">
+                    <span className="text-muted-foreground">Caption Size</span>
+                    <select
+                      value={captionSize}
+                      onChange={(e) => setCaptionSize(e.target.value as "sm" | "md" | "lg")}
+                      className="rounded border border-border bg-card px-2 py-1 text-xs"
+                    >
+                      <option value="sm">Compact</option>
+                      <option value="md">Standard</option>
+                      <option value="lg">Large Impact</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <label className="text-xs font-semibold shrink-0">Music Level</label>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.4}
+                  step={0.02}
+                  value={musicVolume}
+                  onChange={(e) => setMusicVolume(parseFloat(e.target.value))}
+                  className="flex-1 accent-primary"
+                />
+                <span className="text-[11px] font-mono w-10 text-right">
+                  {Math.round(musicVolume * 100)}%
+                </span>
+              </div>
               <div className="flex items-center gap-3 pt-1">
                 <label className="text-xs font-semibold shrink-0">Visual Finish</label>
                 <select
@@ -1280,25 +1646,48 @@ export function RenderVideoTab({
                     )}
                   </div>
 
-                  {/* Camera Motion Selector */}
-                  <div className="flex items-center justify-between gap-1 text-[11px]">
-                    <span className="text-muted-foreground font-medium text-[10px]">Motion:</span>
-                    <select
-                      value={currentCamera}
-                      onChange={(e) =>
-                        setSceneCameraMotions((prev) => ({
-                          ...prev,
-                          [s.scene_number]: e.target.value,
-                        }))
-                      }
-                      className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium"
-                    >
-                      <option value="zoom_in">Zoom In</option>
-                      <option value="zoom_out">Zoom Out</option>
-                      <option value="pan_left">Pan Left</option>
-                      <option value="pan_right">Pan Right</option>
-                      <option value="static">Static</option>
-                    </select>
+                  {/* Camera Motion & Duration Overrides */}
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      <span className="text-muted-foreground font-medium text-[10px]">Motion:</span>
+                      <select
+                        value={currentCamera}
+                        onChange={(e) =>
+                          setSceneCameraMotions((prev) => ({
+                            ...prev,
+                            [s.scene_number]: e.target.value,
+                          }))
+                        }
+                        className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium"
+                      >
+                        <option value="zoom_in">Zoom In</option>
+                        <option value="zoom_out">Zoom Out</option>
+                        <option value="pan_left">Pan Left</option>
+                        <option value="pan_right">Pan Right</option>
+                        <option value="pan_up">Pan Up</option>
+                        <option value="pan_down">Pan Down</option>
+                        <option value="static">Static</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-muted-foreground text-[10px]">Sec:</span>
+                      <input
+                        type="number"
+                        min={1.5}
+                        max={120}
+                        step={0.5}
+                        placeholder={estimatedSec}
+                        value={sceneDurations[s.scene_number] ?? ""}
+                        onChange={(e) =>
+                          setSceneDurations((prev) => ({
+                            ...prev,
+                            [s.scene_number]: e.target.value,
+                          }))
+                        }
+                        className="w-14 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-mono"
+                        title="Optional custom scene duration in seconds (used when no voiceover overrides timing)"
+                      />
+                    </div>
                   </div>
 
                   {/* Caption / Narration Input */}

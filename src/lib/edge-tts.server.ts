@@ -14,17 +14,23 @@ import {
   isEdgeTtsVoice,
   resolveEdgeVoiceName,
 } from "@/lib/edge-tts-voices";
+import { parseSubtitleCues, serializeCuesToSrt, type SubtitleCue } from "@/lib/subtitles";
 
 export { EDGE_TTS_VOICES, type EdgeTtsVoiceId, isEdgeTtsVoice, resolveEdgeVoiceName };
 
 /**
- * Synthesizes text into MP3 audio bytes using Edge-TTS.
+ * Synthesizes text into MP3 audio bytes and synchronized subtitles using Edge-TTS.
  */
 export async function synthesizeEdgeTts(
   text: string,
   voiceId: string = "edge-en-US-ChristopherNeural",
   options?: { rate?: string; pitch?: string; volume?: string },
-): Promise<{ bytes: Uint8Array; contentType: string }> {
+): Promise<{
+  bytes: Uint8Array;
+  contentType: string;
+  subtitleSrt?: string;
+  subtitleCues: SubtitleCue[];
+}> {
   const cleanText = text.trim();
   if (!cleanText) {
     throw new Error("Text is required for Edge-TTS synthesis.");
@@ -35,11 +41,24 @@ export async function synthesizeEdgeTts(
   const filePrefix = `edge_tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const textFilePath = path.join(tempDir, `${filePrefix}.txt`);
   const outputFilePath = path.join(tempDir, `${filePrefix}.mp3`);
+  const subtitleFilePath = path.join(tempDir, `${filePrefix}.srt`);
 
   await fs.writeFile(textFilePath, cleanText, "utf-8");
 
   try {
-    const args = ["-m", "edge_tts", "--voice", voiceName, "-f", textFilePath, "--write-media", outputFilePath];
+    const args = [
+      "-m",
+      "edge_tts",
+      "--no-progress",
+      "--voice",
+      voiceName,
+      "-f",
+      textFilePath,
+      "--write-media",
+      outputFilePath,
+      "--write-subtitles",
+      subtitleFilePath,
+    ];
 
     if (options?.rate) args.push("--rate", options.rate);
     if (options?.pitch) args.push("--pitch", options.pitch);
@@ -67,13 +86,27 @@ export async function synthesizeEdgeTts(
     });
 
     const buffer = await fs.readFile(outputFilePath);
+    let subtitleCues: SubtitleCue[] = [];
+    let subtitleSrt: string | undefined;
+    try {
+      const rawSubtitles = await fs.readFile(subtitleFilePath, "utf-8");
+      subtitleCues = parseSubtitleCues(rawSubtitles);
+      const serialized = serializeCuesToSrt(subtitleCues);
+      if (serialized) subtitleSrt = serialized;
+    } catch {
+      // Subtitles are optional if the CLI version omits them
+    }
+
     return {
       bytes: new Uint8Array(buffer),
       contentType: "audio/mpeg",
+      ...(subtitleSrt !== undefined ? { subtitleSrt } : {}),
+      subtitleCues,
     };
   } finally {
     // Cleanup temporary files
     await fs.unlink(textFilePath).catch(() => {});
     await fs.unlink(outputFilePath).catch(() => {});
+    await fs.unlink(subtitleFilePath).catch(() => {});
   }
 }

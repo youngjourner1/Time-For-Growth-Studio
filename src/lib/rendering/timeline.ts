@@ -26,6 +26,15 @@ export const VisualFinishSchema = z.enum([
 ]);
 export type VisualFinish = z.infer<typeof VisualFinishSchema>;
 
+export const CaptionPositionSchema = z.enum(["bottom", "center", "top"]);
+export type CaptionPosition = z.infer<typeof CaptionPositionSchema>;
+
+export const CaptionStyleSchema = z.enum(["box", "outline", "gold"]);
+export type CaptionStyle = z.infer<typeof CaptionStyleSchema>;
+
+export const CaptionSizeSchema = z.enum(["sm", "md", "lg"]);
+export type CaptionSize = z.infer<typeof CaptionSizeSchema>;
+
 export const CaptionWordSchema = z.object({
   word: z.string(),
   start: z.number(),
@@ -72,7 +81,11 @@ export const RenderSettingsSchema = z.object({
   aspect_ratio: AspectRatioSchema.default("16:9"),
   burn_captions: z.boolean().default(true),
   kinetic_captions: z.boolean().default(true),
+  caption_position: CaptionPositionSchema.default("bottom"),
+  caption_style: CaptionStyleSchema.default("box"),
+  caption_size: CaptionSizeSchema.default("md"),
   audio_polish: z.boolean().default(false),
+  music_volume: z.number().min(0).max(0.5).default(0.12),
   visual_polish: z.boolean().default(false),
   visual_finish: VisualFinishSchema.default("standard"),
   auto_sfx: z.boolean().default(false),
@@ -81,7 +94,9 @@ export const RenderSettingsSchema = z.object({
   audio_bitrate: z.string().default("192k"),
   video_codec: z.string().default("libx264"),
   audio_codec: z.string().default("aac"),
-  quality_preset: z.enum(["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"]).default("fast"),
+  quality_preset: z
+    .enum(["ultrafast", "superfast", "veryfast", "faster", "fast", "medium"])
+    .default("ultrafast"),
 });
 export type RenderSettings = z.infer<typeof RenderSettingsSchema>;
 
@@ -109,7 +124,11 @@ export function createDefaultSettings(aspectRatio: AspectRatio = "16:9"): Render
     aspect_ratio: aspectRatio,
     burn_captions: true,
     kinetic_captions: true,
+    caption_position: "bottom",
+    caption_style: "box",
+    caption_size: "md",
     audio_polish: false,
+    music_volume: 0.12,
     visual_polish: false,
     visual_finish: "standard",
     auto_sfx: false,
@@ -118,7 +137,7 @@ export function createDefaultSettings(aspectRatio: AspectRatio = "16:9"): Render
     audio_bitrate: "192k",
     video_codec: "libx264",
     audio_codec: "aac",
-    quality_preset: "fast",
+    quality_preset: "ultrafast",
   };
   return base;
 }

@@ -46,6 +46,28 @@ function fail(message: string, error: { message: string } | null) {
   if (error) throw new Error(`${message}: ${error.message}`);
 }
 
+function isMissingOptionalV2Table(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const dbError = error as { code?: string; message?: string };
+  return (
+    dbError.code === "42P01" ||
+    dbError.code === "PGRST205" ||
+    dbError.code === "PGRST202" ||
+    /Could not find the table|Could not find the function|schema cache/i.test(
+      dbError.message ?? "",
+    )
+  );
+}
+
+function failUnlessOptionalV2SchemaMissing(
+  message: string,
+  error: { message: string; code?: string } | null,
+) {
+  if (error && !isMissingOptionalV2Table(error)) {
+    throw new Error(`${message}: ${error.message}`);
+  }
+}
+
 function publicSettings(value: unknown): Record<string, Json> {
   if (value == null) return { custom_ai_keys: [] };
   if (typeof value !== "object" || Array.isArray(value)) {
@@ -1111,7 +1133,8 @@ export const getProjectBundle = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
     const id = data.id;
-    const [project, research, script, facts, scenes, meta, thumbs, qc, captions, voice] =
+    const [project, research, script, facts, scenes, meta, thumbs, qc, captions, voice,
+      sources, snapshots, claimEvidence, mediaAssets, assetRights, publishBlockers] =
       await Promise.all([
         context.supabase.from("projects").select("*").eq("id", id).maybeSingle(),
         context.supabase
@@ -1138,6 +1161,15 @@ export const getProjectBundle = createServerFn({ method: "POST" })
           .order("created_at", { ascending: false }),
         context.supabase.from("captions").select("*").eq("project_id", id).maybeSingle(),
         context.supabase.from("voiceovers").select("*").eq("project_id", id).maybeSingle(),
+        (context.supabase as any).from("research_sources").select("*").eq("project_id", id).order("created_at"),
+        (context.supabase as any).from("source_snapshots").select("*").eq("project_id", id).order("captured_at"),
+        (context.supabase as any).from("claim_evidence").select("*").eq("project_id", id).order("created_at"),
+        (context.supabase as any).from("media_assets").select("*").eq("project_id", id).order("created_at"),
+        (context.supabase as any)
+          .from("asset_rights")
+          .select("*, media_assets!inner(project_id)")
+          .eq("media_assets.project_id", id),
+        (context.supabase as any).rpc("get_project_publish_blockers", { _project_id: id }),
       ]);
 
     fail("Could not load project", project.error);
@@ -1150,6 +1182,12 @@ export const getProjectBundle = createServerFn({ method: "POST" })
     fail("Could not load quality reports", qc.error);
     fail("Could not load captions", captions.error);
     fail("Could not load voiceover", voice.error);
+    failUnlessOptionalV2SchemaMissing("Could not load research sources", sources.error);
+    failUnlessOptionalV2SchemaMissing("Could not load source snapshots", snapshots.error);
+    failUnlessOptionalV2SchemaMissing("Could not load claim evidence", claimEvidence.error);
+    failUnlessOptionalV2SchemaMissing("Could not load media asset registry", mediaAssets.error);
+    failUnlessOptionalV2SchemaMissing("Could not load asset rights", assetRights.error);
+    failUnlessOptionalV2SchemaMissing("Could not load publishing blockers", publishBlockers.error);
     if (!project.data) throw new Error("That project was not found.");
 
     // Image objects are private in Storage. Convert internal references (and legacy
@@ -1269,6 +1307,12 @@ export const getProjectBundle = createServerFn({ method: "POST" })
       qualityChecks: qc.data ?? [],
       captions: captions.data,
       voiceover: privateVoiceover,
+      researchSources: sources.data ?? [],
+      sourceSnapshots: snapshots.data ?? [],
+      claimEvidence: claimEvidence.data ?? [],
+      mediaAssets: mediaAssets.data ?? [],
+      assetRights: assetRights.data ?? [],
+      publishingBlockers: publishBlockers.data ?? [],
     };
   });
 

@@ -47,7 +47,16 @@ export function getJobsStorageDir(): string {
 
 // In-memory active job tracker & queue lock
 let activeJobId: string | null = null;
+let bootRecoveryRan = false;
 const activeAbortControllers = new Map<string, AbortController>();
+
+const IN_PROGRESS_STATUSES: ReadonlySet<JobStatus> = new Set([
+  "preparing",
+  "rendering",
+  "mixing_audio",
+  "concatenating",
+  "validating",
+]);
 
 export async function saveJobState(job: RenderJob): Promise<void> {
   const dir = getJobsStorageDir();
@@ -58,6 +67,7 @@ export async function saveJobState(job: RenderJob): Promise<void> {
 }
 
 export async function getJobState(jobId: string): Promise<RenderJob | null> {
+  await recoverStaleJobsIfNeeded();
   const filePath = path.join(getJobsStorageDir(), `${jobId}.json`);
   try {
     const content = await fs.readFile(filePath, "utf8");
@@ -67,7 +77,7 @@ export async function getJobState(jobId: string): Promise<RenderJob | null> {
   }
 }
 
-export async function listRecentJobs(): Promise<RenderJob[]> {
+async function readAllJobFiles(): Promise<RenderJob[]> {
   const dir = getJobsStorageDir();
   try {
     await fs.mkdir(dir, { recursive: true });
@@ -89,6 +99,74 @@ export async function listRecentJobs(): Promise<RenderJob[]> {
   } catch {
     return [];
   }
+}
+
+export async function recoverStaleJobsIfNeeded(): Promise<void> {
+  if (bootRecoveryRan) return;
+  bootRecoveryRan = true;
+  const jobs = await readAllJobFiles();
+  for (const job of jobs) {
+    if (IN_PROGRESS_STATUSES.has(job.status) && !activeAbortControllers.has(job.id)) {
+      job.status = "failed";
+      job.error = "Render was interrupted by a server restart.";
+      job.stageMessage = "Render interrupted before completion. Click Render Video to try again.";
+      job.finishedAt = new Date().toISOString();
+      await saveJobState(job).catch(() => {});
+    }
+  }
+}
+
+export async function listRecentJobs(): Promise<RenderJob[]> {
+  await recoverStaleJobsIfNeeded();
+  return readAllJobFiles();
+}
+
+export async function cancelRenderJob(jobId: string): Promise<RenderJob | null> {
+  const job = await getJobState(jobId);
+  if (!job) return null;
+  if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+    return job;
+  }
+
+  const controller = activeAbortControllers.get(jobId);
+  if (controller) {
+    controller.abort();
+  }
+  job.status = "cancelled";
+  job.stageMessage = "Render cancelled by user.";
+  job.finishedAt = new Date().toISOString();
+  await saveJobState(job);
+  return job;
+}
+
+export async function pruneOldRenderArtifacts({
+  keepLatestJobs = 25,
+  maxAgeDays = 7,
+}: {
+  keepLatestJobs?: number;
+  maxAgeDays?: number;
+} = {}): Promise<{ prunedJobs: number }> {
+  const jobs = await readAllJobFiles();
+  const cutoffMs = Date.now() - maxAgeDays * 86_400_000;
+  let prunedJobs = 0;
+
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i]!;
+    if (i < keepLatestJobs) continue;
+    if (IN_PROGRESS_STATUSES.has(job.status) || job.status === "queued") continue;
+    const createdMs = new Date(job.createdAt).getTime();
+    if (Number.isFinite(createdMs) && createdMs > cutoffMs) continue;
+
+    try {
+      const cacheDir = path.join(job.outputDir, ".render_cache");
+      await fs.rm(cacheDir, { recursive: true, force: true });
+      await fs.unlink(path.join(getJobsStorageDir(), `${job.id}.json`)).catch(() => {});
+      prunedJobs++;
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+  return { prunedJobs };
 }
 
 /**
@@ -127,6 +205,7 @@ export async function createAndRunRenderJob({
   };
 
   await saveJobState(job);
+  void pruneOldRenderArtifacts().catch(() => {});
 
   // Run in background if not already running a job
   void executeJob(job, timeline);
@@ -152,6 +231,7 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
     await saveJobState(job);
 
     const onProgress: RenderProgressCallback = (p) => {
+      if (abortController.signal.aborted) return;
       job.status = p.stage === "validating" ? "validating" : "rendering";
       job.progressPercent = p.percent;
       job.stageMessage = p.message;
@@ -165,7 +245,12 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
       timeline,
       outputDir: job.outputDir,
       onProgress,
+      signal: abortController.signal,
     });
+
+    if (abortController.signal.aborted) {
+      throw new Error("Render cancelled by user.");
+    }
 
     job.status = "validating";
     job.progressPercent = 95;
@@ -196,9 +281,14 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
     job.finishedAt = new Date().toISOString();
     await saveJobState(job);
   } catch (err) {
-    job.status = "failed";
-    job.error = (err as Error).message || "An unexpected rendering error occurred.";
-    job.stageMessage = `Render error: ${job.error}`;
+    if (abortController.signal.aborted) {
+      job.status = "cancelled";
+      job.stageMessage = "Render cancelled by user.";
+    } else {
+      job.status = "failed";
+      job.error = (err as Error).message || "An unexpected rendering error occurred.";
+      job.stageMessage = `Render error: ${job.error}`;
+    }
     job.finishedAt = new Date().toISOString();
     await saveJobState(job);
   } finally {

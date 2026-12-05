@@ -161,6 +161,7 @@ export async function generateVoiceover(
   }
 
   let generatedAudio: { audio: Uint8Array; contentType: "audio/mpeg" | "audio/wav" };
+  let alignedSubtitlesSrt: string | undefined;
   const useEdge = isEdgeVoice || (!config && isEdgeTtsVoice(voice));
 
   if (useEdge) {
@@ -169,6 +170,7 @@ export async function generateVoiceover(
       audio: edgeResult.bytes,
       contentType: "audio/mpeg",
     };
+    alignedSubtitlesSrt = edgeResult.subtitleSrt;
   } else if (config?.provider === "gemini") {
     let upstream: Response;
     try {
@@ -379,4 +381,19 @@ export async function generateVoiceover(
     success: true,
   });
   if (usageError) console.error("[voiceover] Could not record generation usage.");
+
+  if (alignedSubtitlesSrt) {
+    const { error: captionsError } = await ctx.supabase
+      .from("captions")
+      .upsert(
+        {
+          project_id: projectId,
+          srt: alignedSubtitlesSrt,
+        },
+        { onConflict: "project_id" },
+      );
+    if (captionsError) {
+      console.warn("[voiceover] Could not update aligned captions:", captionsError.message);
+    }
+  }
 }

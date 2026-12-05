@@ -58,6 +58,18 @@ function formatDnaList(val: unknown): string {
     .join(", ");
 }
 
+export function formatRepairInstructions(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  const instructions = value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  return instructions.length
+    ? `\n\nREQUIRED REPAIRS FROM QUALITY REVIEW (address each specifically; do not merely restate it):\n${instructions.map((item) => `- ${item}`).join("\n")}`
+    : "";
+}
+
 export function brand(ctx: Ctx) {
   const d = ctx.dna;
   const pillars = formatDnaList(d.content_pillars);
@@ -76,6 +88,7 @@ export function brand(ctx: Ctx) {
     rules ? `Rules: ${rules}.` : "",
     banned ? `Never include: ${banned}.` : "",
     "Write completely original material. Never copy another creator's script, title, thumbnail or wording. Never invent statistics or pretend something is scientifically proven. No clichés, no filler, no keyword stuffing.",
+    "Aim for advertiser-conscious, broadly accessible content: avoid gratuitous graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, and profanity. Treat sensitive subjects with factual care and a useful, non-graphic context. Do not promise monetization or make misleading packaging. Give viewers a clear, satisfying takeaway and original value rather than repetitive or mass-produced filler.",
     ctx.project.instructions ? `Extra instructions from the creator: ${ctx.project.instructions}` : "",
   ]
     .filter(Boolean)
@@ -674,10 +687,11 @@ export async function runStoryboardChunkCore({ context, data }: { context: CoreC
     const out = await callJson<{ scenes: SceneDraft[] }>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${visualBrand(ctx)} You are a visual director. For every moment you ask: what should the viewer SEE while hearing exactly this narration? Never illustrate a paragraph generically. Start a new scene whenever the idea, emotion, action, environment, metaphor or narrative beat changes. Vary camera angles and emotions constantly — never repeat the same framing twice in a row and never make every scene happy.`,
+      instructions: `${visualBrand(ctx)} You are a visual director. For every moment you ask: what should the viewer SEE while hearing exactly this narration? Never illustrate a paragraph generically. Start a new scene whenever the idea, emotion, action, environment, metaphor or narrative beat changes. Vary camera angles and emotions constantly — never repeat the same framing twice in a row and never make every scene happy.${formatRepairInstructions(data.repairInstructions)}`,
     input: `Video: "${ctx.project.title}". Split this part of the narration into scenes. Keep the narration words EXACTLY as written, just divided across scenes in order (every word must appear once, in order, across the scenes). Aim for one scene per 4-8 spoken seconds.
 For each scene give: narration slice, visual goal, character action, emotion, environment, camera angle (pick from wide, medium, close-up, extreme close-up, full body, side profile, three-quarter, over-the-shoulder, top-down, low angle, high angle, environmental, silhouette), composition (centered, rule of thirds, negative space...), lighting, visual metaphor (or empty string when the scene is literal), props, and a detailed image prompt.
 The image prompt must fully describe the finished frame: the character's canonical look, pose, facial expression, body language, environment, props, action, metaphor, camera angle, composition, lighting, mood, background and spatial relationships, in the channel's visual style, 16:9. Never write a vague prompt like "JAY studying". Invent fresh original metaphors instead of reusing tired ones.
+${formatRepairInstructions(data.repairInstructions)}
 
 NARRATION PART ${data.chunk + 1} OF ${chunks.length}:
 ${part}`,
@@ -876,7 +890,7 @@ ${(script?.body ?? "").slice(0, 16000)}
 Scene timeline (start time + narration opening):
 ${timeline || "none"}
 
-Produce: 8 title options across different angles (curiosity, problem, transformation, mistake, challenge, list, system, emotional, educational) each labelled with its angle; a full YouTube description that truthfully reflects this script with natural keywords and a genuine call to action; 20 relevant search tags; 3-6 hashtags each starting with #; chapters built only from real turning points in the timeline (use MM:SS, start at 00:00, no filler chapters, skip chapters entirely by returning an empty list if the video has no meaningful sections); and a human pinned comment that asks one useful question.`,
+Produce: 8 truthful title options across different angles each labelled with its angle; a full YouTube description that accurately reflects the script with natural keywords and a genuine call to action; 20 relevant search tags; 3-6 relevant hashtags each starting with #; chapters built only from real turning points in the timeline (use MM:SS, start at 00:00, no filler chapters, skip chapters entirely if the video has no meaningful sections); and a human pinned comment that asks one useful question. Never use sensational, explicit, hateful, dangerous, or misleading wording to attract clicks.${formatRepairInstructions(data.repairInstructions)}`,
     schemaName: "youtube_metadata",
     schema: {
       type: "object",
@@ -996,7 +1010,7 @@ export async function runShortsCore({ context, data }: { context: CoreCtx; data:
     output = await callJson<{ shorts: ShortVideoPackage[] }>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${visualBrand(ctx)} You are a short-form video producer. Create original vertical-video spin-offs from the user's long-form script. Do not simply cut off the long script. Each short must make sense alone, deliver one complete useful/emotional idea, and use a strong first-second hook. The recurring character must retain the canonical appearance described in the visual DNA. Prompts are for external image/video tools; do not generate images or audio.`,
+      instructions: `${visualBrand(ctx)} You are a short-form video producer. Create original vertical-video spin-offs from the user's long-form script. Do not simply cut off the long script. Each short must make sense alone, deliver one complete useful/emotional idea, and use a strong first-second hook. The recurring character must retain the canonical appearance described in the visual DNA. Prompts are for external image/video tools; do not generate images or audio.${formatRepairInstructions(data.repairInstructions)}`,
       input: `Create EXACTLY 3 distinct short-form videos derived from this long-form video.
 Long-form topic: ${ctx.project.topic}
 Long-form angle: ${researchResult.data?.angle ?? ""}
@@ -1172,7 +1186,7 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
     .map((scene) => `#${scene.scene_number} [${scene.emotion} | ${scene.camera}] ${scene.image_prompt?.slice(0, 160)}`)
     .join("\n");
   type Finding = { area: string; verdict: "PASS" | "WARN" | "FAIL"; note: string };
-  type QCOutput = { status: "READY_FOR_CAPCUT" | "NEEDS_ATTENTION"; findings: Finding[] };
+  type QCOutput = { status: "READY_TO_RENDER" | "READY_FOR_CAPCUT" | "NEEDS_ATTENTION"; findings: Finding[] };
 
   let usedProvider: { name: string; model: string } | undefined;
   const cached = data.force
@@ -1185,7 +1199,8 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
       supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are the final quality controller. Be honest and specific. This app has no live source retrieval, so do not claim that factual claims have been independently verified.`,
       input: `Check this project and report. Areas to judge: topic relevance, script quality, factual claims, originality, audience fit, character consistency across prompts, visual DNA, scene/narration match, camera variety, emotional variety, unwanted text or watermarks in prompts, title relevance, description accuracy, tag relevance, hashtag relevance, chapter accuracy, pinned comment relevance, and completeness of all three short-form packages.
-Set overall status to READY_FOR_CAPCUT or NEEDS_ATTENTION. For each finding use verdict PASS, WARN or FAIL and a short, specific note. Treat any claim flagged UNSUPPORTED or SOURCE_NEEDED as a blocker. Treat NEEDS_REVIEW as a warning, not as verified fact.
+Review whether the content is satisfying and useful (clear promise, coherent development, meaningful payoff, natural ending, no filler), original and transformative rather than repetitive, and reasonably advertiser-conscious. Assess context, not isolated keywords: flag potentially unsuitable graphic violence, explicit sexual content, hateful slurs, dangerous acts framed as challenges, drug glorification, profanity, or exploitative treatment of sensitive events. Flag misleading titles/descriptions and unsupported factual certainty. This is an editorial preflight, not a YouTube policy decision or monetization guarantee.
+Set overall status to READY_TO_RENDER or NEEDS_ATTENTION. For each finding use verdict PASS, WARN or FAIL and a short, specific, actionable note. Treat any claim flagged UNSUPPORTED or SOURCE_NEEDED as a blocker. Treat NEEDS_REVIEW as a warning, not as verified fact. Do not silently downgrade any warning or failure to PASS.
 
 TITLE: ${meta?.selected_title ?? ctx.project.title}
 DESCRIPTION: ${(meta?.description ?? "").slice(0, 2000)}
@@ -1205,7 +1220,7 @@ ${(script?.body ?? "").slice(0, 6000)}`,
         additionalProperties: false,
         required: ["status", "findings"],
         properties: {
-          status: { type: "string", enum: ["READY_FOR_CAPCUT", "NEEDS_ATTENTION"] },
+          status: { type: "string", enum: ["READY_TO_RENDER", "READY_FOR_CAPCUT", "NEEDS_ATTENTION"] },
           findings: {
             type: "array",
             items: {
@@ -1233,7 +1248,8 @@ ${(script?.body ?? "").slice(0, 6000)}`,
 
   // Deterministic checks override optimistic model judgement. These run without extra API calls.
   const findings: Finding[] = [...(out.findings ?? [])];
-  let forceAttention = out.status !== "READY_FOR_CAPCUT";
+  let forceAttention =
+    out.status !== "READY_TO_RENDER" && out.status !== "READY_FOR_CAPCUT";
   const addFailure = (area: string, note: string) => {
     findings.push({ area, verdict: "FAIL", note });
     forceAttention = true;
@@ -1294,7 +1310,7 @@ ${(script?.body ?? "").slice(0, 6000)}`,
   if (findings.some((finding) => finding.verdict !== "PASS")) forceAttention = true;
 
   const result: QCOutput = {
-    status: forceAttention ? "NEEDS_ATTENTION" : "READY_FOR_CAPCUT",
+    status: forceAttention ? "NEEDS_ATTENTION" : "READY_TO_RENDER",
     findings,
   };
   const { data: latestQC, error: qcReadError } = await context.supabase
@@ -1324,7 +1340,10 @@ ${(script?.body ?? "").slice(0, 6000)}`,
   let projectUpdate = context.supabase
     .from("projects")
     .update({
-      status: result.status === "READY_FOR_CAPCUT" ? "ready" : "needs_attention",
+      status:
+        result.status === "READY_TO_RENDER" || result.status === "READY_FOR_CAPCUT"
+          ? "ready"
+          : "needs_attention",
       updated_at: new Date().toISOString(),
     })
     .eq("id", data.projectId);
@@ -1438,7 +1457,7 @@ export async function autoRepairProjectCore({
   data,
 }: {
   context: CoreCtx;
-  data: { projectId: string };
+  data: { projectId: string; repairAttempt?: number };
 }): Promise<{
   success: boolean;
   fixedIssues: string[];
@@ -1497,12 +1516,13 @@ export async function autoRepairProjectCore({
   const previousFindings = (
     Array.isArray(previousQc?.findings) ? previousQc.findings : []
   ).filter(
-    (finding): finding is { area: string; verdict: string } =>
+    (finding): finding is { area: string; verdict: string; note: string } =>
       typeof finding === "object" &&
       finding !== null &&
       !Array.isArray(finding) &&
       typeof finding["area"] === "string" &&
-      typeof finding["verdict"] === "string",
+      typeof finding["verdict"] === "string" &&
+      typeof finding["note"] === "string",
   );
   const needsRefresh = (...areas: string[]) =>
     previousFindings.some(
@@ -1510,6 +1530,14 @@ export async function autoRepairProjectCore({
         finding.verdict !== "PASS" &&
         areas.some((area) => finding.area.toLowerCase().includes(area)),
     );
+  const repairNotesFor = (...areas: string[]) =>
+    previousFindings
+      .filter(
+        (finding) =>
+          finding.verdict !== "PASS" &&
+          areas.some((area) => finding.area.toLowerCase().includes(area)),
+      )
+      .map((finding) => `${finding.verdict}: ${finding.area} — ${finding.note}`);
 
   // 2. Clear stale job state only after confirming the project has no live worker.
   if (project.bg_lock_token || project.bg_status === "failed" || project.bg_error) {
@@ -1546,13 +1574,14 @@ export async function autoRepairProjectCore({
   }
 
   // 3. Foundation / Research check
-  const { data: research } = await supabase
+  const { data: research, error: researchError } = await supabase
     .from("research")
-    .select("id,outline,findings")
+    .select("id,findings")
     .eq("project_id", projectId)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  if (researchError) throw new Error(`Could not load research during repair: ${researchError.message}`);
 
   if (research && (!pipeline["foundation"] || pipeline["foundation"] !== "done")) {
     pipeline["foundation"] = "done";
@@ -1561,13 +1590,14 @@ export async function autoRepairProjectCore({
   }
 
   // 4. Script check and auto-assembly
-  const { data: scriptRow } = await supabase
+  const { data: scriptRow, error: scriptRowError } = await supabase
     .from("scripts")
     .select("id,body,word_count,version")
     .eq("project_id", projectId)
     .order("version", { ascending: false })
     .limit(1)
     .maybeSingle();
+  if (scriptRowError) throw new Error(`Could not load the project script: ${scriptRowError.message}`);
 
   const scriptParts = (pipeline["script_section_parts"] ?? {}) as Record<string, string>;
   const partKeys = Object.keys(scriptParts).sort((a, b) => Number(a) - Number(b));
@@ -1580,17 +1610,19 @@ export async function autoRepairProjectCore({
     const wordCount = assembledBody.split(/\s+/).filter(Boolean).length;
 
     if (scriptRow) {
-      await supabase
+      const { error: scriptWriteError } = await supabase
         .from("scripts")
         .update({ body: assembledBody, word_count: wordCount, updated_at: new Date().toISOString() })
         .eq("id", scriptRow.id);
+      if (scriptWriteError) throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
     } else {
-      await supabase.from("scripts").insert({
+      const { error: scriptWriteError } = await supabase.from("scripts").insert({
         project_id: projectId,
         version: 1,
         body: assembledBody,
         word_count: wordCount,
       });
+      if (scriptWriteError) throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
     }
     pipeline["script"] = "done";
     pipeline["script_sections"] = partKeys.length;
@@ -1604,16 +1636,21 @@ export async function autoRepairProjectCore({
     }
     const realWords = scriptRow.body.split(/\s+/).filter(Boolean).length;
     if (scriptRow.word_count !== realWords) {
-      await supabase.from("scripts").update({ word_count: realWords }).eq("id", scriptRow.id);
+      const { error: wordCountError } = await supabase
+        .from("scripts")
+        .update({ word_count: realWords })
+        .eq("id", scriptRow.id);
+      if (wordCountError) throw new Error(`Could not repair the script word count: ${wordCountError.message}`);
       fixedIssues.push(`Recalculated script word count (${realWords} words)`);
     }
   }
 
   // 5. Fact checks check
-  const { data: factChecks } = await supabase
+  const { data: factChecks, error: factChecksError } = await supabase
     .from("fact_checks")
     .select("id")
     .eq("project_id", projectId);
+  if (factChecksError) throw new Error(`Could not load fact checks: ${factChecksError.message}`);
 
   if (factChecks && factChecks.length > 0 && !pipeline["fact_check"]) {
     pipeline["fact_check"] = "done";
@@ -1654,7 +1691,7 @@ export async function autoRepairProjectCore({
 
       if (needsUpdate) {
         timingRepairedCount++;
-        await supabase
+        const { error: sceneUpdateError } = await supabase
           .from("scenes")
           .update({
             scene_number: expectedNumber,
@@ -1665,6 +1702,9 @@ export async function autoRepairProjectCore({
             image_prompt: scene.image_prompt || scene.narration || `Scene ${expectedNumber}`,
           })
           .eq("id", scene.id);
+        if (sceneUpdateError) {
+          throw new Error(`Could not repair storyboard scene ${expectedNumber}: ${sceneUpdateError.message}`);
+        }
       }
     }
 
@@ -1714,15 +1754,21 @@ export async function autoRepairProjectCore({
 
       const srtContent = srtBlocks.join("\n\n");
       if (captionsRow) {
-        await supabase
+        const { error: captionUpdateError } = await supabase
           .from("captions")
           .update({ srt: srtContent, updated_at: new Date().toISOString() })
           .eq("id", captionsRow.id);
+        if (captionUpdateError) {
+          throw new Error(`Could not repair captions: ${captionUpdateError.message}`);
+        }
       } else {
-        await supabase.from("captions").insert({
+        const { error: captionInsertError } = await supabase.from("captions").insert({
           project_id: projectId,
           srt: srtContent,
         });
+        if (captionInsertError) {
+          throw new Error(`Could not repair captions: ${captionInsertError.message}`);
+        }
       }
       pipeline["captions"] = "done";
       repairedStages.push("captions");
@@ -1797,11 +1843,29 @@ export async function autoRepairProjectCore({
       ["NEEDS_REVIEW", "UNSUPPORTED", "SOURCE_NEEDED"].includes(fact.status),
     );
     const scriptFindings = previousFindings.filter(
-      (finding: any) =>
-        finding?.verdict !== "PASS" &&
-        ["script", "topic relevance", "originality", "audience fit"].some((area) =>
-          String(finding?.area ?? "").toLowerCase().includes(area),
-        ),
+      (finding) =>
+        finding.verdict !== "PASS" &&
+        [
+          "script",
+          "pacing",
+          "topic relevance",
+          "originality",
+          "audience fit",
+          "fact",
+          "claim",
+          "advertiser",
+          "suitability",
+          "monetization",
+          "sensitive",
+          "profanity",
+          "dangerous",
+          "violence",
+          "sexual",
+          "hate",
+          "satisfying",
+          "payoff",
+          "filler",
+        ].some((area) => finding.area.toLowerCase().includes(area)),
     );
     if (
       (unresolvedClaims.length || scriptFindings.length) &&
@@ -1815,14 +1879,14 @@ export async function autoRepairProjectCore({
         userId: context.userId,
         supabase,
         instructions:
-          "You are repairing an original YouTube narration script. Remove or carefully qualify every externally verifiable claim that is unsupported or lacks a source. This environment has no live source retrieval: do not claim verification, add facts, invent statistics, add quotations, or fabricate citations. Keep advice and subjective opinions clearly framed as opinions. Preserve the script's core purpose and useful, practical tone. Return only the revised complete narration text in the required JSON field.",
+          "You are repairing an original YouTube narration script. Directly fix every listed script, audience-satisfaction, originality, and advertiser-consciousness issue. Remove unsupported externally verifiable claims instead of merely making them sound certain; this environment has no live source retrieval. Do not claim verification, add facts, invent statistics, add quotations, or fabricate citations. Keep advice and subjective opinions clearly framed as opinions. Avoid gratuitous graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, and profanity. Keep the content useful, coherent, original, and satisfying, with a clear payoff and no filler. Preserve the script's core purpose. Return only the revised complete narration text in the required JSON field.",
         input: `Claims to remove or qualify:\n${unresolvedClaims
           .slice(0, 15)
           .map((fact) => `- ${fact.status}: ${fact.claim}`)
           .join("\n") || "None"}\n\nScript-specific quality issues to address:\n${
           scriptFindings
             .slice(0, 10)
-            .map((finding: any) => `- ${finding.area}: ${finding.note}`)
+            .map((finding) => `- ${finding.area}: ${finding.note}`)
             .join("\n") || "None"
         }\n\nCurrent script:\n${latestScriptForRepair.body}`,
         schemaName: "auto_repair_script",
@@ -1898,14 +1962,39 @@ export async function autoRepairProjectCore({
   }
 
   if (isStandaloneShort) {
-    if (!scenes?.length || needsRefresh("storyboard", "image prompts")) {
+    if (
+      !scenes?.length ||
+      needsRefresh(
+        "storyboard",
+        "scene",
+        "image prompt",
+        "visual",
+        "character",
+        "camera",
+        "emotion",
+        "watermark",
+        "narration coverage",
+      )
+    ) {
       pipeline["short_storyboard"] = undefined;
       pipeline["short_metadata"] = undefined;
       pipeline["short_captions"] = undefined;
       pipeline["short_qc"] = undefined;
       repairedStages.push("short_storyboard");
     }
-    if (needsRefresh("script pacing")) {
+    if (
+      needsRefresh(
+        "script",
+        "pacing",
+        "originality",
+        "audience fit",
+        "advertiser",
+        "suitability",
+        "monetization",
+        "sensitive",
+        "filler",
+      )
+    ) {
       pipeline["short_script"] = undefined;
       pipeline["short_storyboard"] = undefined;
       pipeline["short_metadata"] = undefined;
@@ -1913,12 +2002,15 @@ export async function autoRepairProjectCore({
       pipeline["short_qc"] = undefined;
       repairedStages.push("short_script", "short_storyboard");
     }
-    if (!metadataRow?.selected_title?.trim() || needsRefresh("metadata")) {
+    if (
+      !metadataRow?.selected_title?.trim() ||
+      needsRefresh("metadata", "title", "description", "tag", "hashtag", "packaging")
+    ) {
       pipeline["short_metadata"] = undefined;
       pipeline["short_qc"] = undefined;
       repairedStages.push("short_metadata");
     }
-    if (!captionsRow?.srt?.trim() || needsRefresh("captions")) {
+    if (!captionsRow?.srt?.trim() || needsRefresh("captions", "subtitle")) {
       pipeline["short_captions"] = undefined;
       pipeline["short_qc"] = undefined;
       repairedStages.push("short_captions");
@@ -1928,7 +2020,17 @@ export async function autoRepairProjectCore({
       latestScriptForRepair?.body?.trim() &&
       (repairedStages.includes("storyboard") ||
         !scenes?.length ||
-        needsRefresh("storyboard", "narration coverage", "image prompts"))
+        needsRefresh(
+          "storyboard",
+          "scene",
+          "narration coverage",
+          "image prompt",
+          "visual",
+          "character",
+          "camera",
+          "emotion",
+          "watermark",
+        ))
     ) {
       const { error: checkpointDeleteError } = await supabase
         .from("production_checkpoints")
@@ -1950,18 +2052,26 @@ export async function autoRepairProjectCore({
       !metadataRow?.selected_title?.trim() ||
       !metadataRow.description?.trim() ||
       repairedStages.includes("metadata") ||
-      needsRefresh("metadata")
+      needsRefresh("metadata", "title", "description", "tag", "hashtag", "chapter", "pinned", "packaging")
     ) {
       pipeline["metadata"] = undefined;
       pipeline["qc"] = undefined;
       repairedStages.push("metadata");
     }
-    if (!hasShortsInPipeline || repairedStages.includes("shorts") || needsRefresh("short-form")) {
+    if (
+      !hasShortsInPipeline ||
+      repairedStages.includes("shorts") ||
+      needsRefresh("short-form", "shorts", "short")
+    ) {
       pipeline["shorts"] = undefined;
       pipeline["qc"] = undefined;
       repairedStages.push("shorts");
     }
-    if (!captionsRow?.srt?.trim() || repairedStages.includes("captions") || needsRefresh("captions")) {
+    if (
+      !captionsRow?.srt?.trim() ||
+      repairedStages.includes("captions") ||
+      needsRefresh("captions", "subtitle")
+    ) {
       pipeline["captions"] = undefined;
       pipeline["qc"] = undefined;
       repairedStages.push("captions");
@@ -1989,19 +2099,80 @@ export async function autoRepairProjectCore({
       runStandaloneShortCaptionsCore,
     } = await import("@/lib/standalone-shorts.server");
     if (repairedStages.includes("short_script")) {
-      await runStandaloneShortScriptCore({ context, data: { projectId, force: true } });
+      await runStandaloneShortScriptCore({
+        context,
+        data: {
+          projectId,
+          force: true,
+          repairInstructions: repairNotesFor(
+            "script",
+            "pacing",
+            "originality",
+            "audience fit",
+            "advertiser",
+            "suitability",
+            "monetization",
+            "sensitive",
+            "filler",
+          ),
+        },
+      });
       fixedIssues.push("Regenerated standalone short script to address pacing");
     }
     if (repairedStages.includes("short_storyboard")) {
-      await runStandaloneShortStoryboardCore({ context, data: { projectId, force: true } });
+      await runStandaloneShortStoryboardCore({
+        context,
+        data: {
+          projectId,
+          force: true,
+          repairInstructions: repairNotesFor(
+            "storyboard",
+            "scene",
+            "image prompt",
+            "visual",
+            "character",
+            "camera",
+            "emotion",
+            "watermark",
+          ),
+        },
+      });
       fixedIssues.push("Regenerated standalone short storyboard");
-      await runStandaloneShortMetadataCore({ context, data: { projectId, force: true } });
+      await runStandaloneShortMetadataCore({
+        context,
+        data: {
+          projectId,
+          force: true,
+          repairInstructions: repairNotesFor(
+            "metadata",
+            "title",
+            "description",
+            "tag",
+            "hashtag",
+            "packaging",
+          ),
+        },
+      });
       fixedIssues.push("Regenerated standalone short metadata");
       await runStandaloneShortCaptionsCore({ context, data: { projectId } });
       fixedIssues.push("Rebuilt synchronized captions");
     } else {
       if (repairedStages.includes("short_metadata")) {
-        await runStandaloneShortMetadataCore({ context, data: { projectId, force: true } });
+        await runStandaloneShortMetadataCore({
+          context,
+          data: {
+            projectId,
+            force: true,
+            repairInstructions: repairNotesFor(
+              "metadata",
+              "title",
+              "description",
+              "tag",
+              "hashtag",
+              "packaging",
+            ),
+          },
+        });
         fixedIssues.push("Regenerated standalone short metadata");
       }
       if (repairedStages.includes("short_captions")) {
@@ -2014,16 +2185,56 @@ export async function autoRepairProjectCore({
       const plan = await getStoryboardPlanCore({ context, data: { projectId } });
       await patchPipeline(supabase, projectId, { storyboard_started: false, storyboard_next: 0 });
       for (let chunk = 0; chunk < plan.chunks; chunk++) {
-        await runStoryboardChunkCore({ context, data: { projectId, chunk } });
+        await runStoryboardChunkCore({
+          context,
+          data: {
+            projectId,
+            chunk,
+            repairInstructions: repairNotesFor(
+              "storyboard",
+              "scene",
+              "narration coverage",
+              "image prompt",
+              "visual",
+              "character",
+              "camera",
+              "emotion",
+              "watermark",
+            ),
+          },
+        });
       }
       fixedIssues.push("Regenerated storyboard scenes and narration alignment");
     }
     if (repairedStages.includes("metadata") && latestScriptForRepair?.body?.trim()) {
-      await runMetadataCore({ context, data: { projectId, force: true } });
+      await runMetadataCore({
+        context,
+        data: {
+          projectId,
+          force: true,
+          repairInstructions: repairNotesFor(
+            "metadata",
+            "title",
+            "description",
+            "tag",
+            "hashtag",
+            "chapter",
+            "pinned",
+            "packaging",
+          ),
+        },
+      });
       fixedIssues.push("Regenerated YouTube metadata");
     }
     if (repairedStages.includes("shorts") && latestScriptForRepair?.body?.trim()) {
-      await runShortsCore({ context, data: { projectId, force: true } });
+      await runShortsCore({
+        context,
+        data: {
+          projectId,
+          force: true,
+          repairInstructions: repairNotesFor("short", "short-form", "shorts"),
+        },
+      });
       fixedIssues.push("Regenerated short-form packages");
     }
     if (repairedStages.includes("captions") && latestScriptForRepair?.body?.trim()) {
@@ -2062,8 +2273,34 @@ export async function autoRepairProjectCore({
   const unresolvedIssues = verification.findings
     .filter((finding) => finding.verdict !== "PASS")
     .map((finding) => `${finding.verdict}: ${finding.area} — ${finding.note}`);
+  if (
+    verification.status !== "READY_TO_RENDER" &&
+    verification.status !== "READY_FOR_CAPCUT" &&
+    unresolvedIssues.length === 0
+  ) {
+    unresolvedIssues.push(
+      `The quality check returned ${verification.status} without actionable findings. Review the report and retry verification.`,
+    );
+  }
   if (scriptRewriteLimitIssue) unresolvedIssues.push(scriptRewriteLimitIssue);
-  const success = verification.status === "READY_FOR_CAPCUT" && unresolvedIssues.length === 0;
+  const success =
+    (verification.status === "READY_TO_RENDER" || verification.status === "READY_FOR_CAPCUT") &&
+    unresolvedIssues.length === 0;
+  if (!success && (data.repairAttempt ?? 0) < 1 && unresolvedIssues.length > 0) {
+    const retry = await autoRepairProjectCore({
+      context,
+      data: { projectId, repairAttempt: (data.repairAttempt ?? 0) + 1 },
+    });
+    const allFixedIssues = [...new Set([...fixedIssues, ...retry.fixedIssues])];
+    return {
+      ...retry,
+      fixedIssues: allFixedIssues,
+      repairedStages: [...new Set([...repairedStages, ...retry.repairedStages])],
+      message: retry.success
+        ? `A second targeted repair pass addressed the remaining findings. ${allFixedIssues.length} repair(s) applied and fresh verification passed.`
+        : retry.message,
+    };
+  }
   const message = success
     ? `Repair completed and fresh quality verification passed. ${fixedIssues.length} repair(s) applied.`
     : `Repair completed, but verification still found ${unresolvedIssues.length} issue(s). Review them before publishing.`;
