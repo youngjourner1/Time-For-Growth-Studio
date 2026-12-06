@@ -58,6 +58,7 @@ export function getSceneCacheKey(
     caption_size: captionSize,
     motion_graphic: scene.motion_graphic_text,
     motion_graphics_version: 3,
+    animation_spec: scene.animation_spec,
     visual_polish: visualPolish,
     visual_finish: visualFinish,
     kinetic_captions: kineticCaptions,

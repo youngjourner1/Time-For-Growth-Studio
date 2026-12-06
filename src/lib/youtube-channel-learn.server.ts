@@ -141,26 +141,23 @@ const PUBLIC_FETCH_HEADERS = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function resolveYouTubeApiKey(supabase: any, userId: string): Promise<string> {
-  const envKey =
-    process.env["YOUTUBE_API_KEY"]?.trim() ??
-    process.env["VITE_YOUTUBE_API_KEY"]?.trim() ??
-    "";
+  const envKey = process.env["YOUTUBE_API_KEY"]?.trim() ?? "";
   if (envKey) return envKey;
 
-  try {
-    const { data: settings } = await supabase
-      .from("user_settings")
-      .select("prefs")
-      .eq("user_id", userId)
-      .maybeSingle();
-    const prefs =
-      settings?.prefs && typeof settings.prefs === "object" && !Array.isArray(settings.prefs)
-        ? (settings.prefs as Record<string, unknown>)
-        : {};
-    return ((prefs["youtube_api_key"] as string | undefined) ?? "").trim();
-  } catch {
-    return "";
-  }
+  const { data: settings, error } = await supabase
+    .from("user_settings")
+    .select("prefs")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not load the saved YouTube API key: ${error.message}`);
+  const prefs =
+    settings?.prefs && typeof settings.prefs === "object" && !Array.isArray(settings.prefs)
+      ? (settings.prefs as Record<string, unknown>)
+      : {};
+  const savedKey = prefs["youtube_api_key"];
+  if (typeof savedKey !== "string") return "";
+  const { decryptUserSecret } = await import("@/lib/user-secrets.server");
+  return decryptUserSecret(savedKey.trim());
 }
 
 function extractYtInitialData(html: string): any | null {
@@ -1132,18 +1129,20 @@ export const saveYouTubeApiKey = createServerFn({ method: "POST" })
       .parse(d),
   )
   .handler(async ({ context, data }) => {
-    const { data: existing } = await context.supabase
+    const { data: existing, error: readError } = await context.supabase
       .from("user_settings")
       .select("prefs")
       .eq("user_id", context.userId)
       .maybeSingle();
+    if (readError) throw new Error(`Could not load existing settings: ${readError.message}`);
 
     const prefs =
       existing?.prefs && typeof existing.prefs === "object" && !Array.isArray(existing.prefs)
         ? (existing.prefs as Record<string, unknown>)
         : {};
 
-    const merged = { ...prefs, youtube_api_key: data.apiKey.trim() };
+    const { encryptUserSecret } = await import("@/lib/user-secrets.server");
+    const merged = { ...prefs, youtube_api_key: encryptUserSecret(data.apiKey.trim()) };
 
     const { error } = await context.supabase
       .from("user_settings")

@@ -10,6 +10,7 @@ import {
   formatRepairInstructions,
 } from "./pipeline.functions";
 import { callJson } from "./ai.server";
+import { hasBlockingEditorialFinding } from "./growth/quality-policy";
 
 export type StandaloneShortHookOutput = {
   title: string;
@@ -655,7 +656,7 @@ export async function runStandaloneShortQCCore({
   findings.push(...editorialReview.findings);
   await logUsage(context.supabase, context.userId, data.projectId, "short_editorial_review", reviewProvider);
 
-  const hasIssues = findings.some((f) => f.verdict !== "PASS");
+  const hasIssues = hasBlockingEditorialFinding(findings);
   const status = hasIssues ? "NEEDS_ATTENTION" : "READY_TO_RENDER";
 
   const { data: latestQC, error: latestQcError } = await context.supabase
@@ -684,6 +685,19 @@ export async function runStandaloneShortQCCore({
         findings: findings as any,
       });
   if (qcWrite.error) throw new Error(`Could not save the quality report: ${qcWrite.error.message}`);
+
+  const { error: policyReviewError } = await context.supabase
+    .from("content_policy_reviews")
+    .insert({
+      project_id: data.projectId,
+      user_id: context.userId,
+      review_kind: "pre_publish",
+      outcome: status === "NEEDS_ATTENTION" ? "needs_attention" : "ready",
+      findings,
+    });
+  if (policyReviewError) {
+    throw new Error(`Could not save the content policy review history: ${policyReviewError.message}`);
+  }
 
   await markStage(context.supabase, ctx.project, "short_qc", status, context.lockToken);
 

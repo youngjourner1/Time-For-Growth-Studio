@@ -3,8 +3,10 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import type { Timeline } from "./timeline";
+import { loadPersistedRenderTimeline, persistRenderInputs } from "./job-inputs";
 import { renderTimeline, type RenderProgressCallback } from "./renderer";
 import { inspectAndValidateVideo, type QualityReport } from "./quality";
+import { completeRenderManifest } from "../publishing/phase1.server";
 
 export type JobStatus =
   | "queued"
@@ -27,7 +29,9 @@ export type RenderJob = {
   currentScene?: number | undefined;
   totalScenes?: number | undefined;
   outputDir: string;
+  inputFilePath?: string | undefined;
   outputVideoPath?: string | undefined;
+  renderManifestId?: string | undefined;
   qualityReport?: QualityReport | undefined;
   error?: string | undefined;
   createdAt: string;
@@ -48,6 +52,7 @@ export function getJobsStorageDir(): string {
 // In-memory active job tracker & queue lock
 let activeJobId: string | null = null;
 let bootRecoveryRan = false;
+let dispatchingQueuedJob = false;
 const activeAbortControllers = new Map<string, AbortController>();
 
 const IN_PROGRESS_STATUSES: ReadonlySet<JobStatus> = new Set([
@@ -107,13 +112,15 @@ export async function recoverStaleJobsIfNeeded(): Promise<void> {
   const jobs = await readAllJobFiles();
   for (const job of jobs) {
     if (IN_PROGRESS_STATUSES.has(job.status) && !activeAbortControllers.has(job.id)) {
-      job.status = "failed";
-      job.error = "Render was interrupted by a server restart.";
-      job.stageMessage = "Render interrupted before completion. Click Render Video to try again.";
-      job.finishedAt = new Date().toISOString();
-      await saveJobState(job).catch(() => {});
+      job.status = "queued";
+      job.error = undefined;
+      job.stageMessage =
+        "Render interrupted by server restart; resuming from the saved input manifest.";
+      job.finishedAt = undefined;
+      await saveJobState(job);
     }
   }
+  void startNextQueuedRenderJob();
 }
 
 export async function listRecentJobs(): Promise<RenderJob[]> {
@@ -160,6 +167,10 @@ export async function pruneOldRenderArtifacts({
     try {
       const cacheDir = path.join(job.outputDir, ".render_cache");
       await fs.rm(cacheDir, { recursive: true, force: true });
+      await fs.rm(path.join(job.outputDir, ".job_inputs", job.id), {
+        recursive: true,
+        force: true,
+      });
       await fs.unlink(path.join(getJobsStorageDir(), `${job.id}.json`)).catch(() => {});
       prunedJobs++;
     } catch {
@@ -175,9 +186,11 @@ export async function pruneOldRenderArtifacts({
 export async function createAndRunRenderJob({
   timeline,
   customOutputDir,
+  jobId: requestedJobId,
 }: {
   timeline: Timeline;
   customOutputDir?: string | undefined;
+  jobId?: string | undefined;
 }): Promise<RenderJob> {
   // Safe project folder name on Windows
   const safeName = (timeline.project_title || "Project")
@@ -185,10 +198,17 @@ export async function createAndRunRenderJob({
     .trim()
     .slice(0, 60);
 
-  const outputDir = customOutputDir || path.join(getDefaultExportBaseDir(), `${safeName}_${timeline.project_id.slice(0, 8)}`);
+  const outputDir =
+    customOutputDir ||
+    path.join(getDefaultExportBaseDir(), `${safeName}_${timeline.project_id.slice(0, 8)}`);
   await fs.mkdir(outputDir, { recursive: true });
 
-  const jobId = `job_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const jobId = requestedJobId ?? `job_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const { inputFilePath } = await persistRenderInputs({
+    timeline,
+    outputDir,
+    jobId,
+  });
   const now = new Date().toISOString();
 
   const job: RenderJob = {
@@ -199,7 +219,12 @@ export async function createAndRunRenderJob({
     progressPercent: 0,
     stageMessage: "Queued for local video rendering...",
     totalScenes: timeline.scenes.length,
+    renderManifestId:
+      typeof timeline.metadata?.["render_manifest_id"] === "string"
+        ? timeline.metadata["render_manifest_id"]
+        : undefined,
     outputDir,
+    inputFilePath,
     createdAt: now,
     updatedAt: now,
   };
@@ -207,10 +232,44 @@ export async function createAndRunRenderJob({
   await saveJobState(job);
   void pruneOldRenderArtifacts().catch(() => {});
 
-  // Run in background if not already running a job
-  void executeJob(job, timeline);
+  void startNextQueuedRenderJob();
 
   return job;
+}
+
+async function startNextQueuedRenderJob(): Promise<void> {
+  if (activeJobId || dispatchingQueuedJob) return;
+  dispatchingQueuedJob = true;
+  try {
+    const queued = (await readAllJobFiles())
+      .filter((job) => job.status === "queued")
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    for (const job of queued) {
+      if (!job.inputFilePath) {
+        job.status = "failed";
+        job.error = "Saved render input manifest is missing.";
+        job.stageMessage = "Render cannot resume because its input manifest is missing.";
+        job.finishedAt = new Date().toISOString();
+        await saveJobState(job);
+        continue;
+      }
+
+      try {
+        const timeline = await loadPersistedRenderTimeline(job.inputFilePath);
+        void executeJob(job, timeline);
+        return;
+      } catch (error) {
+        job.status = "failed";
+        job.error =
+          error instanceof Error ? error.message : "Saved render input could not be loaded.";
+        job.stageMessage = "Render cannot resume because its saved inputs could not be loaded.";
+        job.finishedAt = new Date().toISOString();
+        await saveJobState(job);
+      }
+    }
+  } finally {
+    dispatchingQueuedJob = false;
+  }
 }
 
 async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
@@ -265,8 +324,20 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
       expectedDuration: timeline.target_duration_seconds,
       expectedWidth: timeline.settings.width,
       expectedHeight: timeline.settings.height,
+      expectedFrameRate: timeline.settings.fps,
       expectAudio,
     });
+
+    if (job.renderManifestId) {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await completeRenderManifest({
+        supabase: supabaseAdmin,
+        manifestId: job.renderManifestId,
+        projectId: job.projectId,
+        outputPath: renderResult.outputVideoPath,
+        qualityStatus: qc.status,
+      });
+    }
 
     job.status = qc.status === "FAIL" ? "failed" : "completed";
     job.progressPercent = 100;
@@ -274,8 +345,8 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
       qc.status === "PASS"
         ? `Render complete! Saved to ${renderResult.outputVideoPath}`
         : qc.status === "WARN"
-        ? `Render complete with warnings. Output: ${renderResult.outputVideoPath}`
-        : "Quality control check failed.";
+          ? `Render complete with warnings. Output: ${renderResult.outputVideoPath}`
+          : "Quality control check failed.";
     job.outputVideoPath = renderResult.outputVideoPath;
     job.qualityReport = qc;
     job.finishedAt = new Date().toISOString();
@@ -291,23 +362,28 @@ async function executeJob(job: RenderJob, timeline: Timeline): Promise<void> {
     }
     job.finishedAt = new Date().toISOString();
     await saveJobState(job);
+    if (job.renderManifestId) {
+      try {
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        const { error } = await supabaseAdmin
+          .from("render_manifests")
+          .update({ status: "failed" })
+          .eq("id", job.renderManifestId)
+          .eq("project_id", job.projectId)
+          .in("status", ["preparing", "rendering"]);
+        if (error) {
+          console.error("[render-worker] Could not mark failed render manifest:", error.message);
+        }
+      } catch (manifestError) {
+        console.error(
+          "[render-worker] Could not update failed render manifest:",
+          manifestError instanceof Error ? manifestError.message : "Unexpected error.",
+        );
+      }
+    }
   } finally {
     activeJobId = null;
     activeAbortControllers.delete(job.id);
-
-    // Check if any queued jobs are waiting
-    const recent = await listRecentJobs();
-    const nextQueued = recent.find((j) => j.status === "queued");
-    if (nextQueued) {
-      // Resume or start next
-      const tlPath = path.join(nextQueued.outputDir, "timeline.json");
-      try {
-        const tlContent = await fs.readFile(tlPath, "utf8");
-        const tl = JSON.parse(tlContent) as Timeline;
-        void executeJob(nextQueued, tl);
-      } catch {
-        // Skip if timeline unreadable
-      }
-    }
+    void startNextQueuedRenderJob();
   }
 }

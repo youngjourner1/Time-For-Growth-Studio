@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import {
+  getBlockingPublishIssues,
+  isYoutubeVisibilityPromotion,
+} from "../src/lib/publishing/gates.ts";
+import { getStableClaimHash, normalizeClaimText } from "../src/lib/claims/stable-claims.ts";
 
 const migrationPath = path.resolve(
   process.cwd(),
@@ -59,4 +64,50 @@ test("auto repair does not query a research outline column", () => {
   );
   assert.doesNotMatch(pipelineSource, /\.select\(["']id,outline,findings["']\)/);
   assert.match(pipelineSource, /\.select\(["']id,findings["']\)/);
+});
+
+test("stable claim identity ignores case and repeated whitespace", () => {
+  assert.equal(normalizeClaimText("  A FACT  about\tHistory "), "a fact about history");
+  assert.equal(
+    getStableClaimHash(" A FACT about History "),
+    getStableClaimHash("a fact   about history"),
+  );
+});
+
+test("visibility promotions are rejected while privatizing remains allowed", () => {
+  assert.equal(isYoutubeVisibilityPromotion("private", "public"), true);
+  assert.equal(isYoutubeVisibilityPromotion("unlisted", "public"), true);
+  assert.equal(isYoutubeVisibilityPromotion("public", "public"), false);
+  assert.equal(isYoutubeVisibilityPromotion("public", "private"), false);
+  assert.equal(isYoutubeVisibilityPromotion(undefined, "unlisted"), true);
+});
+
+test("publishing blocker helper ignores informational zero-count rows", () => {
+  assert.deepEqual(
+    getBlockingPublishIssues([
+      { category: "rights", blocker_count: 2, details: "Pending review." },
+      { category: "claims", blocker_count: 0, details: "Clear." },
+    ]),
+    [{ category: "rights", blocker_count: 2, details: "Pending review." }],
+  );
+});
+
+test("phase one migration includes durable render and publish idempotency data", () => {
+  const sql = fs.readFileSync(
+    path.resolve(process.cwd(), "drizzle/migrations/0008_phase1_publish_safety.sql"),
+    "utf8",
+  );
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.render_manifests/);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.render_manifest_items/);
+  assert.match(sql, /Terminal render manifests are immutable/);
+  assert.match(sql, /Render inputs can only be changed while a manifest is preparing/);
+  assert.match(sql, /Publish metadata manifests are immutable/);
+  assert.match(sql, /FROM public\.fact_checks fc/);
+  assert.match(sql, /idempotency_key text NOT NULL UNIQUE/);
+  assert.match(sql, /metadata_asset_ids uuid\[\] NOT NULL DEFAULT '\{\}'/);
+  assert.match(sql, /metadata_manifest jsonb NOT NULL DEFAULT '\{\}'::jsonb/);
+  assert.match(
+    sql,
+    /get_project_publish_blockers\(\s*_project_id uuid,\s*_render_manifest_id uuid DEFAULT NULL,\s*_additional_asset_ids uuid\[\] DEFAULT '\{\}'/,
+  );
 });

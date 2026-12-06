@@ -1,6 +1,15 @@
 import { createFileRoute, Link, Outlet, redirect, useRouterState } from "@tanstack/react-router";
 import { useState } from "react";
-import { Folder, LayoutDashboard, Menu, Settings, Sparkles, Tv, Youtube } from "lucide-react";
+import {
+  CalendarDays,
+  Folder,
+  LayoutDashboard,
+  Menu,
+  Settings,
+  Sparkles,
+  Tv,
+  Youtube,
+} from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { isSupabaseConfigured } from "@/integrations/supabase/config";
 
@@ -19,6 +28,7 @@ const NAV = [
   { to: "/studio", label: "Dashboard", icon: LayoutDashboard },
   { to: "/create", label: "Create content", icon: Sparkles },
   { to: "/channels", label: "Channels & DNA", icon: Tv },
+  { to: "/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/youtube", label: "YouTube channel", icon: Youtube },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;

@@ -21,7 +21,7 @@ export const startBackgroundVoiceover = createServerFn({ method: "POST" })
       await Promise.all([
         context.supabase
           .from("projects")
-          .select("pipeline,bg_status")
+          .select("id,channel_id,title,topic,duration_minutes,niche_pack_id,pipeline,bg_status")
           .eq("id", data.projectId)
           .maybeSingle(),
         context.supabase
@@ -60,28 +60,31 @@ export const startBackgroundVoiceover = createServerFn({ method: "POST" })
       voice: data.voice,
       requestId: crypto.randomUUID(),
     };
-    const pipeline = {
-      ...((project.pipeline ?? {}) as Record<string, unknown>),
-      background_task: backgroundTask,
+    const manifest: Json = {
+      version: 1,
+      project: {
+        id: data.projectId,
+        channelId: project.channel_id,
+        title: project.title,
+        topic: project.topic,
+        durationMinutes: project.duration_minutes,
+        nichePackId: project.niche_pack_id,
+      },
+      task: backgroundTask,
     };
-    const { data: queued, error: queueError } = await context.supabase
-      .from("projects")
-      .update({
-        bg_status: "running",
-        bg_note: "Voiceover generation queued for the next pipeline tick.",
-        bg_error: null,
-        bg_attempts: 0,
-        pipeline: pipeline as Json,
-      })
-      .eq("id", data.projectId)
-      .or("bg_status.is.null,bg_status.neq.running")
-      .select("id")
-      .maybeSingle();
+    const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const hashBuffer = await crypto.subtle.digest("SHA-256", manifestBytes);
+    const inputHash = Array.from(new Uint8Array(hashBuffer), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const { error: queueError } = await context.supabase.rpc("queue_project_production", {
+      _project_id: data.projectId,
+      _job_type: "voiceover",
+      _input_manifest: manifest,
+      _input_hash: inputHash,
+      _idempotency_key: crypto.randomUUID(),
+    });
     if (queueError) throw new Error(`Could not queue voiceover generation: ${queueError.message}`);
-    if (!queued)
-      throw new Error(
-        "This project already has a background task running. Wait for it to finish first.",
-      );
     return { ok: true };
   });
 
@@ -92,14 +95,14 @@ export const startBackground = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { data: project, error: projectError } = await context.supabase
       .from("projects")
-      .select("pipeline,bg_status")
+      .select("id,channel_id,title,topic,duration_minutes,niche_pack_id,pipeline,bg_status")
       .eq("id", data.projectId)
       .maybeSingle();
     if (projectError) throw new Error(`Could not load the project: ${projectError.message}`);
     if (!project) throw new Error("That project was not found.");
     if (project.bg_status === "running") return { ok: true };
 
-    const pipeline = { ...((project.pipeline ?? {}) as Record<string, unknown>) };
+    const pipeline = { ...((project.pipeline ?? {}) as Record<string, Json>) };
     const retryQC = pipeline["qc"] === "NEEDS_ATTENTION";
     if (retryQC) delete pipeline["qc"];
     if (retryQC) {
@@ -112,30 +115,31 @@ export const startBackground = createServerFn({ method: "POST" })
         throw new Error(`Could not clear the previous QC result: ${checkpointError.message}`);
     }
 
-    const { data: started, error: startError } = await context.supabase
-      .from("projects")
-      .update({
-        bg_status: "running",
-        bg_error: null,
-        bg_attempts: 0,
-        pipeline: pipeline as Json,
-      })
-      .eq("id", data.projectId)
-      .or("bg_status.is.null,bg_status.neq.running")
-      .select("id")
-      .maybeSingle();
+    const manifest: Json = {
+      version: 1,
+      project: {
+        id: data.projectId,
+        channelId: project.channel_id,
+        title: project.title,
+        topic: project.topic,
+        durationMinutes: project.duration_minutes,
+        nichePackId: project.niche_pack_id,
+        pipeline,
+      },
+    };
+    const manifestBytes = new TextEncoder().encode(JSON.stringify(manifest));
+    const hashBuffer = await crypto.subtle.digest("SHA-256", manifestBytes);
+    const inputHash = Array.from(new Uint8Array(hashBuffer), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const { error: startError } = await context.supabase.rpc("queue_project_production", {
+      _project_id: data.projectId,
+      _job_type: "pipeline",
+      _input_manifest: manifest,
+      _input_hash: inputHash,
+      _idempotency_key: crypto.randomUUID(),
+    });
     if (startError) throw new Error(`Could not queue the project: ${startError.message}`);
-    if (!started) {
-      const { data: current, error: currentError } = await context.supabase
-        .from("projects")
-        .select("bg_status")
-        .eq("id", data.projectId)
-        .maybeSingle();
-      if (currentError) throw new Error(`Could not verify project status: ${currentError.message}`);
-      if (current?.bg_status !== "running")
-        throw new Error("The project could not be queued for production.");
-      return { ok: true };
-    }
     return { ok: true };
   });
 

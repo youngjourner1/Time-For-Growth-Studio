@@ -19,7 +19,7 @@ export const PIPELINE_STEPS: Step[] = [
     label: "YouTube title, description, tags, hashtags, chapters",
     state: "waiting",
   },
-  { key: "shorts", label: "Create 3 short-form video packages", state: "waiting" },
+  { key: "shorts", label: "Create configured short-form packages", state: "waiting" },
   { key: "captions", label: "Captions file", state: "waiting" },
   { key: "qc", label: "Final quality control", state: "waiting" },
 ];

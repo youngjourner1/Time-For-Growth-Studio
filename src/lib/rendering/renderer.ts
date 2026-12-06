@@ -12,6 +12,7 @@ import type {
 } from "./timeline";
 import { generateProceduralSfxFiles, mixAudioTracks } from "./audio";
 import { getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers";
+import { resolveSceneAnimation } from "./animation-spec";
 
 export { getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers";
 
@@ -24,7 +25,13 @@ function assertNotAborted(signal?: AbortSignal) {
 }
 
 export type RenderProgressCallback = (progress: {
-  stage: "preparing" | "rendering_scenes" | "mixing_audio" | "concatenating" | "validating" | "completed";
+  stage:
+    | "preparing"
+    | "rendering_scenes"
+    | "mixing_audio"
+    | "concatenating"
+    | "validating"
+    | "completed";
   currentScene?: number;
   totalScenes?: number;
   percent: number;
@@ -41,7 +48,11 @@ export function buildVisualFinishFilter(visualFinish: VisualFinish, visualPolish
   } else if (visualFinish === "warm_paper") {
     filters.push("eq=contrast=1.03:saturation=1.06", "colorbalance=rs=0.04:gs=0.02:bs=-0.03");
   } else if (visualFinish === "retro_tv") {
-    filters.push("eq=contrast=1.08:saturation=0.92", "drawgrid=w=0:h=4:t=1:c=black@0.20", "vignette=PI/5");
+    filters.push(
+      "eq=contrast=1.08:saturation=0.92",
+      "drawgrid=w=0:h=4:t=1:c=black@0.20",
+      "vignette=PI/5",
+    );
   } else if (visualFinish === "survival_noir") {
     filters.push("eq=contrast=1.14:brightness=-0.03:saturation=0.78", "vignette=PI/4");
   } else if (visualPolish) {
@@ -127,20 +138,23 @@ export async function renderSceneChunk({
 
   const duration = scene.duration_seconds;
   const totalFrames = Math.max(1, Math.round(duration * fps));
+  const animationPlan = scene.animation_spec ? resolveSceneAnimation(scene.animation_spec) : null;
+  const cameraMotion = animationPlan?.cameraMotion ?? scene.camera_motion;
+  const motionGraphicText = scene.animation_spec?.text_layers[0]?.text ?? scene.motion_graphic_text;
 
   // Determine video filter for camera motion
   let motionFilter = "";
-  if (scene.camera_motion === "zoom_in") {
+  if (cameraMotion === "zoom_in") {
     motionFilter = `zoompan=z='min(zoom+0.0012,1.20)':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (scene.camera_motion === "zoom_out") {
+  } else if (cameraMotion === "zoom_out") {
     motionFilter = `zoompan=z='if(lte(zoom,1.0),1.20,max(1.001,zoom-0.0012))':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (scene.camera_motion === "pan_left") {
+  } else if (cameraMotion === "pan_left") {
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),(iw-iw/zoom),max(0,x-2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (scene.camera_motion === "pan_right") {
+  } else if (cameraMotion === "pan_right") {
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),0,min(iw-iw/zoom,x+2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (scene.camera_motion === "pan_up") {
+  } else if (cameraMotion === "pan_up") {
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),(ih-ih/zoom),max(0,y-2))':fps=${fps}`;
-  } else if (scene.camera_motion === "pan_down") {
+  } else if (cameraMotion === "pan_down") {
     motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),0,min(ih-ih/zoom,y+2))':fps=${fps}`;
   } else {
     // Static framing
@@ -157,7 +171,8 @@ export async function renderSceneChunk({
   // Add kinetic timed caption chunks or single drawtext captions
   const isPortrait = height > width;
   if (burnCaptions) {
-    const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
+    const fontPrefix =
+      process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
     const sizeMultiplier = captionSize === "sm" ? 0.84 : captionSize === "lg" ? 1.2 : 1.0;
     const baseFontSize = isPortrait ? width * 0.052 : height * 0.044;
     const fontSize = Math.max(18, Math.round(baseFontSize * sizeMultiplier));
@@ -193,8 +208,8 @@ export async function renderSceneChunk({
     }
   }
 
-  if (scene.motion_graphic_text?.trim()) {
-    const escapedText = escapeDrawText(scene.motion_graphic_text.trim());
+  if (motionGraphicText?.trim()) {
+    const escapedText = escapeDrawText(motionGraphicText.trim());
     const fontSize = isPortrait ? Math.round(width * 0.03) : Math.round(height * 0.032);
     const margin = Math.round(width * 0.055);
     const top = Math.round(height * 0.075);
@@ -207,7 +222,8 @@ export async function renderSceneChunk({
     }[visualFinish];
     const visibleFor = Math.min(4.5, Math.max(1, duration - 0.1));
     const fadeOutStart = Math.max(0, visibleFor - 0.35);
-    const fontPrefix = process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
+    const fontPrefix =
+      process.platform === "win32" ? "fontfile='C\\:/Windows/Fonts/arial.ttf':" : "";
     const slideIn = `if(lt(t,0.35),${margin}-(1-t/0.35)*(text_w+${margin}),${margin})`;
     const alpha =
       `if(lt(t,0.35),t/0.35,if(gt(t,${fadeOutStart.toFixed(2)}),` +
@@ -251,16 +267,26 @@ export async function renderSceneChunk({
 
   const args = [
     "-y",
-    "-loop", "1",
-    "-t", String(duration),
-    "-i", scene.image_path,
-    "-vf", filterChain,
-    "-c:v", "libx264",
-    "-preset", qualityPreset,
-    "-threads", "1",
-    "-crf", "22",
-    "-r", String(fps),
-    "-pix_fmt", "yuv420p",
+    "-loop",
+    "1",
+    "-t",
+    String(duration),
+    "-i",
+    scene.image_path,
+    "-vf",
+    filterChain,
+    "-c:v",
+    "libx264",
+    "-preset",
+    qualityPreset,
+    "-threads",
+    "1",
+    "-crf",
+    "22",
+    "-r",
+    String(fps),
+    "-pix_fmt",
+    "yuv420p",
     chunkPath,
   ];
 
@@ -367,7 +393,7 @@ export async function renderTimeline({
 
   const voiceoverTrack = timeline.audio_tracks.find((t) => t.type === "voiceover");
   const musicTrack = timeline.audio_tracks.find((t) => t.type === "music");
-  let sfxTracks = timeline.audio_tracks
+  const sfxTracks = timeline.audio_tracks
     .filter((t) => t.type === "sfx" && Boolean(t.file_path))
     .map((t) => ({
       file_path: t.file_path,
@@ -426,11 +452,15 @@ export async function renderTimeline({
 
   const concatArgs = [
     "-y",
-    "-f", "concat",
-    "-safe", "0",
-    "-i", concatListPath,
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    concatListPath,
     ...(finalAudioPath ? ["-i", finalAudioPath] : []),
-    "-c:v", "copy",
+    "-c:v",
+    "copy",
     ...(finalAudioPath ? ["-c:a", "copy", "-shortest"] : ["-an"]),
     finalVideoPath,
   ];

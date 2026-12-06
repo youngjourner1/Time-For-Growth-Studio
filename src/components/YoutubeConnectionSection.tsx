@@ -102,8 +102,9 @@ function YoutubeVideoEditor({
   const addToPlaylist = useServerFn(addYoutubeVideoToPlaylist);
 
   const save = async () => {
-    if (privacy === "public" && video.status?.privacyStatus !== "public") {
-      if (!window.confirm("This will make the video public immediately. Continue?")) return;
+    if (privacy !== "private" && privacy !== (video.status?.privacyStatus ?? "private")) {
+      onError("Visibility promotions require the approved project-render publishing workflow.");
+      return;
     }
     setBusy(true);
     try {
@@ -367,7 +368,7 @@ export function YoutubeConnectionSection() {
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadDescription, setUploadDescription] = useState("");
   const [uploadTags, setUploadTags] = useState("");
-  const [uploadPrivacy, setUploadPrivacy] = useState<"private" | "unlisted" | "public">("private");
+  const uploadPrivacy = "private" as const;
   const [playlistTitle, setPlaylistTitle] = useState("");
   const [playlistDescription, setPlaylistDescription] = useState("");
   const [selectedVideoId, setSelectedVideoId] = useState("");
@@ -439,15 +440,31 @@ export function YoutubeConnectionSection() {
   const dashboard = dashboardQuery.data as Dashboard | undefined;
   const analyticsSummary = useMemo(() => {
     const rows = dashboard?.analytics?.rows ?? [];
-    return rows.reduce<number[]>(
-      (total, row) => {
-        const values = row.slice(1).map(Number);
-        return total.map(
-          (value, index) => value + (Number.isFinite(values[index]) ? values[index]! : 0),
-        );
-      },
-      [0, 0, 0],
+    const values = rows.map((row) => row.slice(1).map(Number));
+    const totals = values.reduce<number[]>(
+      (total, row) =>
+        total.map((value, index) => value + (Number.isFinite(row[index]) ? row[index]! : 0)),
+      Array(8).fill(0) as number[],
     );
+    const impressions = totals[3] ?? 0;
+    const views = totals[0] ?? 0;
+    const weightedCtr =
+      impressions > 0
+        ? values.reduce((sum, row) => sum + (row[3] ?? 0) * (row[4] ?? 0), 0) / impressions
+        : 0;
+    const weightedAverageViewDuration =
+      views > 0
+        ? values.reduce((sum, row) => sum + (row[0] ?? 0) * (row[5] ?? 0), 0) / views
+        : 0;
+    return {
+      views,
+      subscribersGained: totals[2] ?? 0,
+      impressions,
+      clickThroughRate: weightedCtr,
+      averageViewDurationSeconds: weightedAverageViewDuration,
+      likes: totals[6] ?? 0,
+      comments: totals[7] ?? 0,
+    };
   }, [dashboard?.analytics]);
 
   const refresh = async () => {
@@ -536,12 +553,6 @@ export function YoutubeConnectionSection() {
     event.preventDefault();
     if (!uploadFile) {
       setNotice("Choose a video file to upload.");
-      return;
-    }
-    if (
-      uploadPrivacy === "public" &&
-      !window.confirm("This will upload and publish the video immediately. Continue?")
-    ) {
       return;
     }
     setBusy(true);
@@ -816,13 +827,29 @@ export function YoutubeConnectionSection() {
           )}
           {dashboard && (
             <>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
                 {[
                   ["Subscribers", dashboard.channel.statistics["subscriberCount"]],
                   ["Channel views", dashboard.channel.statistics["viewCount"]],
                   ["Videos", dashboard.channel.statistics["videoCount"]],
-                  ["28-day views", String(Math.round(analyticsSummary[0] ?? 0))],
-                  ["Subscribers gained", String(Math.round(analyticsSummary[2] ?? 0))],
+                  ["28-day views", String(Math.round(analyticsSummary.views))],
+                  ["Subscribers gained", String(Math.round(analyticsSummary.subscribersGained))],
+                  ["28-day impressions", String(Math.round(analyticsSummary.impressions))],
+                  [
+                    "Impression CTR",
+                    `${(analyticsSummary.clickThroughRate <= 1
+                      ? analyticsSummary.clickThroughRate * 100
+                      : analyticsSummary.clickThroughRate
+                    ).toFixed(1)}%`,
+                  ],
+                  [
+                    "Avg. view duration",
+                    `${Math.floor(analyticsSummary.averageViewDurationSeconds / 60)}m ${Math.round(
+                      analyticsSummary.averageViewDurationSeconds % 60,
+                    )}s`,
+                  ],
+                  ["28-day likes", String(Math.round(analyticsSummary.likes))],
+                  ["28-day comments", String(Math.round(analyticsSummary.comments))],
                 ].map(([label, value]) => (
                   <div key={label} className="rounded-lg border border-border p-3">
                     <p className="text-xs text-muted-foreground">{label}</p>
@@ -869,17 +896,9 @@ export function YoutubeConnectionSection() {
                       onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
                       className="max-w-full text-xs"
                     />
-                    <select
-                      value={uploadPrivacy}
-                      onChange={(event) =>
-                        setUploadPrivacy(event.target.value as typeof uploadPrivacy)
-                      }
-                      className="rounded-md border border-border bg-background p-2 text-xs"
-                    >
-                      <option value="private">Private (recommended)</option>
-                      <option value="unlisted">Unlisted</option>
-                      <option value="public">Public</option>
-                    </select>
+                    <span className="rounded-md border border-border bg-background p-2 text-xs text-muted-foreground">
+                      Private draft only. Use a project render to publish after safety checks.
+                    </span>
                     <button
                       type="submit"
                       disabled={busy || !uploadFile}

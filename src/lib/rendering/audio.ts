@@ -17,9 +17,12 @@ export type AudioProbeResult = {
  */
 export async function probeAudio(filePath: string): Promise<AudioProbeResult> {
   const args = [
-    "-v", "error",
-    "-show_entries", "stream=codec_name,sample_rate,channels:format=duration",
-    "-of", "json",
+    "-v",
+    "error",
+    "-show_entries",
+    "stream=codec_name,sample_rate,channels:format=duration",
+    "-of",
+    "json",
     filePath,
   ];
 
@@ -43,8 +46,21 @@ export async function probeAudio(filePath: string): Promise<AudioProbeResult> {
 export function alignScenesToVoiceover(
   scenes: { scene_number: number; narration: string; duration_seconds?: number }[],
   totalAudioDuration: number,
-): { scene_number: number; narration: string; start_seconds: number; end_seconds: number; duration_seconds: number }[] {
+): {
+  scene_number: number;
+  narration: string;
+  start_seconds: number;
+  end_seconds: number;
+  duration_seconds: number;
+}[] {
   if (scenes.length === 0) return [];
+  if (!Number.isFinite(totalAudioDuration) || totalAudioDuration <= 0) {
+    throw new Error("Voiceover duration must be a positive finite number.");
+  }
+  const totalTicks = Math.round(totalAudioDuration * 100);
+  if (totalTicks < scenes.length) {
+    throw new Error("Voiceover is too short to allocate a positive duration to every scene.");
+  }
 
   // Count words per scene
   const wordCounts = scenes.map((s) => {
@@ -53,31 +69,30 @@ export function alignScenesToVoiceover(
   });
 
   const totalWords = wordCounts.reduce((sum, w) => sum + w, 0);
-  let elapsed = 0;
+  const minimumTicks = Math.max(
+    1,
+    Math.floor(Math.min(1.5, totalTicks / 100 / scenes.length) * 100),
+  );
+  const extraTicks = Math.max(0, totalTicks - minimumTicks * scenes.length);
+  let allocatedExtraTicks = 0;
+  let elapsedTicks = 0;
 
   return scenes.map((scene, idx) => {
     const isLast = idx === scenes.length - 1;
-    const fraction = wordCounts[idx]! / totalWords;
-    let duration = Math.round(fraction * totalAudioDuration * 100) / 100;
-
-    // Ensure minimum duration of 1.5 seconds per scene
-    duration = Math.max(1.5, duration);
-
-    const start = Math.round(elapsed * 100) / 100;
-    let end = Math.round((start + duration) * 100) / 100;
-
-    if (isLast) {
-      end = Math.max(end, totalAudioDuration);
-      duration = Math.round((end - start) * 100) / 100;
-    }
-
-    elapsed = end;
+    const extraForScene = isLast
+      ? extraTicks - allocatedExtraTicks
+      : Math.floor((extraTicks * wordCounts[idx]!) / totalWords);
+    allocatedExtraTicks += extraForScene;
+    const durationTicks = minimumTicks + extraForScene;
+    const startTicks = elapsedTicks;
+    const endTicks = isLast ? totalTicks : startTicks + durationTicks;
+    elapsedTicks = endTicks;
     return {
       scene_number: scene.scene_number,
       narration: scene.narration,
-      start_seconds: start,
-      end_seconds: end,
-      duration_seconds: duration,
+      start_seconds: startTicks / 100,
+      end_seconds: endTicks / 100,
+      duration_seconds: (endTicks - startTicks) / 100,
     };
   });
 }
@@ -197,11 +212,16 @@ export async function generateProceduralSfxFiles(
     "ffmpeg",
     [
       "-y",
-      "-f", "lavfi",
-      "-i", "sine=frequency=110:duration=0.35",
-      "-af", "afade=t=in:st=0:d=0.02,afade=t=out:st=0.08:d=0.27,volume=0.55",
-      "-ar", "44100",
-      "-ac", "2",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=110:duration=0.35",
+      "-af",
+      "afade=t=in:st=0:d=0.02,afade=t=out:st=0.08:d=0.27,volume=0.55",
+      "-ar",
+      "44100",
+      "-ac",
+      "2",
       hookPopPath,
     ],
     signal ? { signal } : {},
@@ -212,11 +232,16 @@ export async function generateProceduralSfxFiles(
     "ffmpeg",
     [
       "-y",
-      "-f", "lavfi",
-      "-i", "anoisesrc=color=pink:duration=0.40:amplitude=0.35",
-      "-af", "bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.22,volume=0.45",
-      "-ar", "44100",
-      "-ac", "2",
+      "-f",
+      "lavfi",
+      "-i",
+      "anoisesrc=color=pink:duration=0.40:amplitude=0.35",
+      "-af",
+      "bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.14,afade=t=out:st=0.18:d=0.22,volume=0.45",
+      "-ar",
+      "44100",
+      "-ac",
+      "2",
       whooshPath,
     ],
     signal ? { signal } : {},
@@ -275,10 +300,14 @@ export async function mixAudioTracks({
     filterComplex,
     "-map",
     "[out]",
-    "-c:a", "aac",
-    "-b:a", "192k",
-    "-ar", "44100",
-    "-ac", "2",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+    "-ar",
+    "44100",
+    "-ac",
+    "2",
     ...(targetDuration ? ["-t", String(targetDuration)] : []),
     outputPath,
   ];

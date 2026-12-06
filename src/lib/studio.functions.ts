@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { getProjectPublishBlockers } from "@/lib/publishing/gates";
 import type { Json } from "@/integrations/supabase/types";
 import {
   parseOpenAiCompatibleModelCatalog,
@@ -51,9 +52,11 @@ function isMissingOptionalV2Table(error: unknown): boolean {
   const dbError = error as { code?: string; message?: string };
   return (
     dbError.code === "42P01" ||
+    dbError.code === "42703" ||
     dbError.code === "PGRST205" ||
+    dbError.code === "PGRST204" ||
     dbError.code === "PGRST202" ||
-    /Could not find the table|Could not find the function|schema cache/i.test(
+    /Could not find the table|Could not find the column|Could not find the function|column .* does not exist|schema cache/i.test(
       dbError.message ?? "",
     )
   );
@@ -75,6 +78,7 @@ function publicSettings(value: unknown): Record<string, Json> {
   }
 
   const prefs = { ...(value as Record<string, Json>) };
+  delete prefs["youtube_api_key"];
   const keys = prefs["custom_ai_keys"];
   if (keys === undefined) {
     prefs["custom_ai_keys"] = [];
@@ -139,7 +143,8 @@ async function getSavedProviderKey(
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     throw new Error(`The saved ${PROVIDER_LABELS[provider]} key has no API key configured.`);
   }
-  return apiKey;
+  const { decryptUserSecret } = await import("@/lib/user-secrets.server");
+  return decryptUserSecret(apiKey);
 }
 
 export const getAiProviderStatus = createServerFn({ method: "GET" })
@@ -1002,7 +1007,12 @@ export const saveSettings = createServerFn({ method: "POST" })
 
     const currentPrefs = (current?.prefs ?? {}) as Record<string, unknown>;
     const incomingPrefs = data.prefs as Record<string, unknown>;
+    const { protectStoredUserSecret } = await import("@/lib/user-secrets.server");
     const prefs: Record<string, unknown> = { ...currentPrefs, ...incomingPrefs };
+    delete prefs["youtube_api_key"];
+    if (typeof currentPrefs["youtube_api_key"] === "string") {
+      prefs["youtube_api_key"] = protectStoredUserSecret(currentPrefs["youtube_api_key"]);
+    }
     if (incomingPrefs["custom_ai_keys"] !== undefined) {
       const submittedKeys = incomingPrefs["custom_ai_keys"];
       if (!Array.isArray(submittedKeys)) {
@@ -1024,11 +1034,15 @@ export const saveSettings = createServerFn({ method: "POST" })
         const stored = storedKeys.find((key) => key["id"] === submitted["id"]);
         const submittedApiKey =
           typeof submitted["apiKey"] === "string" ? submitted["apiKey"].trim() : "";
+        const storedApiKey = typeof stored?.["apiKey"] === "string" ? stored["apiKey"] : "";
         return {
           ...stored,
           ...submitted,
-          apiKey:
-            submittedApiKey || (typeof stored?.["apiKey"] === "string" ? stored["apiKey"] : ""),
+          apiKey: submittedApiKey
+            ? protectStoredUserSecret(submittedApiKey)
+            : storedApiKey
+              ? protectStoredUserSecret(storedApiKey)
+              : "",
         };
       });
     }
@@ -1133,47 +1147,92 @@ export const getProjectBundle = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
     const id = data.id;
-    const [project, research, script, facts, scenes, meta, thumbs, qc, captions, voice,
-      sources, snapshots, claimEvidence, mediaAssets, assetRights, publishBlockers] =
-      await Promise.all([
-        context.supabase.from("projects").select("*").eq("id", id).maybeSingle(),
-        context.supabase
-          .from("research")
-          .select("*")
-          .eq("project_id", id)
-          .order("created_at", { ascending: false })
-          .maybeSingle(),
-        context.supabase
-          .from("scripts")
-          .select("*")
-          .eq("project_id", id)
-          .order("version", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        context.supabase.from("fact_checks").select("*").eq("project_id", id),
-        context.supabase.from("scenes").select("*").eq("project_id", id).order("scene_number"),
-        context.supabase.from("metadata").select("*").eq("project_id", id).maybeSingle(),
-        context.supabase.from("thumbnails").select("*").eq("project_id", id),
-        context.supabase
-          .from("quality_checks")
-          .select("*")
-          .eq("project_id", id)
-          .order("created_at", { ascending: false }),
-        context.supabase.from("captions").select("*").eq("project_id", id).maybeSingle(),
-        context.supabase.from("voiceovers").select("*").eq("project_id", id).maybeSingle(),
-        (context.supabase as any).from("research_sources").select("*").eq("project_id", id).order("created_at"),
-        (context.supabase as any).from("source_snapshots").select("*").eq("project_id", id).order("captured_at"),
-        (context.supabase as any).from("claim_evidence").select("*").eq("project_id", id).order("created_at"),
-        (context.supabase as any).from("media_assets").select("*").eq("project_id", id).order("created_at"),
-        (context.supabase as any)
-          .from("asset_rights")
-          .select("*, media_assets!inner(project_id)")
-          .eq("media_assets.project_id", id),
-        (context.supabase as any).rpc("get_project_publish_blockers", { _project_id: id }),
-      ]);
+    const [
+      project,
+      research,
+      researchPackage,
+      claims,
+      script,
+      facts,
+      scenes,
+      meta,
+      thumbs,
+      qc,
+      captions,
+      voice,
+      sources,
+      snapshots,
+      claimEvidence,
+      mediaAssets,
+      assetRights,
+    ] = await Promise.all([
+      context.supabase.from("projects").select("*").eq("id", id).maybeSingle(),
+      context.supabase
+        .from("research")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at", { ascending: false })
+        .maybeSingle(),
+      context.supabase
+        .from("research")
+        .select("*")
+        .eq("project_id", id)
+        .not("provider", "is", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      context.supabase.from("claims").select("*").eq("project_id", id).order("created_at"),
+      context.supabase
+        .from("scripts")
+        .select("*")
+        .eq("project_id", id)
+        .order("version", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      context.supabase.from("fact_checks").select("*").eq("project_id", id),
+      context.supabase.from("scenes").select("*").eq("project_id", id).order("scene_number"),
+      context.supabase.from("metadata").select("*").eq("project_id", id).maybeSingle(),
+      context.supabase.from("thumbnails").select("*").eq("project_id", id),
+      context.supabase
+        .from("quality_checks")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at", { ascending: false }),
+      context.supabase.from("captions").select("*").eq("project_id", id).maybeSingle(),
+      context.supabase.from("voiceovers").select("*").eq("project_id", id).maybeSingle(),
+      (context.supabase as any)
+        .from("research_sources")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at"),
+      (context.supabase as any)
+        .from("source_snapshots")
+        .select("*")
+        .eq("project_id", id)
+        .order("captured_at"),
+      (context.supabase as any)
+        .from("claim_evidence")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at"),
+      (context.supabase as any)
+        .from("media_assets")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at"),
+      (context.supabase as any)
+        .from("asset_rights")
+        .select("*, media_assets!inner(project_id)")
+        .eq("media_assets.project_id", id),
+    ]);
 
     fail("Could not load project", project.error);
     fail("Could not load research", research.error);
+    failUnlessOptionalV2SchemaMissing(
+      "Could not load source-backed research package",
+      researchPackage.error,
+    );
+    failUnlessOptionalV2SchemaMissing("Could not load research claims", claims.error);
     fail("Could not load script", script.error);
     fail("Could not load fact checks", facts.error);
     fail("Could not load scenes", scenes.error);
@@ -1187,8 +1246,22 @@ export const getProjectBundle = createServerFn({ method: "POST" })
     failUnlessOptionalV2SchemaMissing("Could not load claim evidence", claimEvidence.error);
     failUnlessOptionalV2SchemaMissing("Could not load media asset registry", mediaAssets.error);
     failUnlessOptionalV2SchemaMissing("Could not load asset rights", assetRights.error);
-    failUnlessOptionalV2SchemaMissing("Could not load publishing blockers", publishBlockers.error);
     if (!project.data) throw new Error("That project was not found.");
+    let publishGate: {
+      available: boolean;
+      blockers: Array<{ category: string; blocker_count: number; details: string }>;
+      error: string | null;
+    } = { available: false, blockers: [], error: null };
+    try {
+      publishGate = {
+        available: true,
+        blockers: await getProjectPublishBlockers(context.supabase, id),
+        error: null,
+      };
+    } catch (error) {
+      publishGate.error =
+        error instanceof Error ? error.message : "Publish safety gate is unavailable.";
+    }
 
     // Image objects are private in Storage. Convert internal references (and legacy
     // Supabase URLs) into short-lived URLs only after project ownership has been checked.
@@ -1299,6 +1372,8 @@ export const getProjectBundle = createServerFn({ method: "POST" })
       channel,
       character,
       research: research.data,
+      researchPackage: researchPackage.error ? null : researchPackage.data,
+      claims: claims.data ?? [],
       script: script.data,
       factChecks: facts.data ?? [],
       scenes: privateScenes,
@@ -1312,7 +1387,7 @@ export const getProjectBundle = createServerFn({ method: "POST" })
       claimEvidence: claimEvidence.data ?? [],
       mediaAssets: mediaAssets.data ?? [],
       assetRights: assetRights.data ?? [],
-      publishingBlockers: publishBlockers.data ?? [],
+      publishingGate: publishGate,
     };
   });
 

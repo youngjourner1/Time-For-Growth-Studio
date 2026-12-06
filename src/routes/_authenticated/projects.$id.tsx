@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   Check,
   Copy,
@@ -28,6 +28,15 @@ import { ContinueButton } from "@/components/ContinueButton";
 import { supabase } from "@/integrations/supabase/client";
 import { createZip, type ZipEntry } from "@/lib/zip";
 import { RenderVideoTab } from "@/components/RenderVideoTab";
+import {
+  approveResearchPackage,
+  excludeResearchClaim,
+  reviewResearchEvidence,
+  runProjectResearch,
+} from "@/lib/research.functions";
+import { listNichePacks } from "@/lib/research/niche-packs";
+import { ProjectMediaRightsPanel } from "@/components/ProjectMediaRightsPanel";
+import { ProductionEventsPanel } from "@/components/ProductionEventsPanel";
 
 export const Route = createFileRoute("/_authenticated/projects/$id")({
   head: () => ({
@@ -60,6 +69,7 @@ const TABS = [
   "Render Video",
   "Export",
 ] as const;
+const NICHE_PACKS = listNichePacks();
 
 function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
@@ -193,7 +203,7 @@ CONTENTS
 - storyboard/storyboard.json: structured scenes and timings
 - captions/captions.srt: subtitle file (when Edge-TTS audio is generated, timings match voice cues; otherwise estimated from narration length)
 - youtube/: title ideas, description, tags, hashtags, chapters and pinned comment
-- shorts/: three short-form scripts, scene prompts, metadata and JSON packages when generated
+- shorts/: configured short-form scripts, scene prompts, metadata and JSON packages when generated
 - research/research.json: AI research notes and any source strings saved in the project
 - fact-check/report.csv: claim triage report. NEEDS_REVIEW means it is not independently verified.
 - quality-control/report.json: latest QC findings
@@ -478,6 +488,20 @@ function Workspace() {
   const regenShorts = useServerFn(runShorts);
   const finalQc = useServerFn(runQualityControl);
   const runAutoRepair = useServerFn(autoRepairProject);
+  const collectResearch = useServerFn(runProjectResearch);
+  const reviewEvidence = useServerFn(reviewResearchEvidence);
+  const approveResearch = useServerFn(approveResearchPackage);
+  const excludeClaim = useServerFn(excludeResearchClaim);
+  const [selectedNichePackId, setSelectedNichePackId] = useState("universal");
+  const [saveChannelResearchDefault, setSaveChannelResearchDefault] = useState(false);
+  const [researchSettings, setResearchSettings] = useState({
+    maxRequests: "6",
+    freshnessWindowDays: "",
+    minimumSourceCount: "3",
+    minimumPrimarySourcePercent: "0",
+    languageRegion: "en",
+  });
+  const [claimExclusionNotes, setClaimExclusionNotes] = useState<Record<string, string>>({});
 
   const [isRepairing, setIsRepairing] = useState(false);
   const [repairReport, setRepairReport] = useState<{
@@ -510,6 +534,36 @@ function Workspace() {
     queryKey: ["project", id],
     queryFn: () => getProjectBundle({ data: { id } }),
   });
+  useEffect(() => {
+    if (data?.project?.niche_pack_id) setSelectedNichePackId(data.project.niche_pack_id);
+  }, [data?.project?.id, data?.project?.niche_pack_id]);
+  useEffect(() => {
+    const saved = data?.channel?.research_settings;
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+    const settings = saved as Record<string, unknown>;
+    setResearchSettings((current) => ({
+      maxRequests:
+        typeof settings["maxRequests"] === "number"
+          ? String(settings["maxRequests"])
+          : current.maxRequests,
+      freshnessWindowDays:
+        typeof settings["freshnessWindowDays"] === "number"
+          ? String(settings["freshnessWindowDays"])
+          : current.freshnessWindowDays,
+      minimumSourceCount:
+        typeof settings["minimumSourceCount"] === "number"
+          ? String(settings["minimumSourceCount"])
+          : current.minimumSourceCount,
+      minimumPrimarySourcePercent:
+        typeof settings["minimumPrimarySourceRatio"] === "number"
+          ? String(Math.round(settings["minimumPrimarySourceRatio"] * 100))
+          : current.minimumPrimarySourcePercent,
+      languageRegion:
+        typeof settings["languageRegion"] === "string"
+          ? settings["languageRegion"]
+          : current.languageRegion,
+    }));
+  }, [data?.channel?.id, data?.channel?.research_settings]);
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -624,6 +678,34 @@ function Workspace() {
   } = data;
   const pipeline = (project.pipeline ?? {}) as Record<string, any>;
   const shortPackages = (pipeline["shorts"]?.["shorts"] ?? []) as any[];
+  const researchPackageClaimIds = new Set<string>(
+    (data.researchPackage?.claim_ids ?? []) as string[],
+  );
+  const researchPackageClaims = (data.claims as any[]).filter((claim) =>
+    researchPackageClaimIds.has(claim.id),
+  );
+  const allResearchClaimsVerified =
+    researchPackageClaims.length > 0 &&
+    researchPackageClaims.every((claim) => claim.status === "verified");
+  const researchUnresolvedQuestions = Array.isArray(data.researchPackage?.unresolved_questions)
+    ? data.researchPackage.unresolved_questions.filter(
+        (question): question is string =>
+          typeof question === "string" &&
+          question !== "Research quotations and claims remain unverified until a human reviewer approves the evidence.",
+      ).filter(
+        (question) =>
+          !(
+            allResearchClaimsVerified &&
+            /^\d+ claim\(s\) have contradictory source evidence\.$/.test(question)
+          ),
+      )
+    : [];
+  const researchApprovalReady =
+    data.researchPackage?.review_status === "review_required" &&
+    (data.researchPackage.completeness_score ?? 0) >= 70 &&
+    researchPackageClaims.length > 0 &&
+    allResearchClaimsVerified &&
+    researchUnresolvedQuestions.length === 0;
 
   return (
     <div>
@@ -768,6 +850,39 @@ function Workspace() {
 
       {tab === "Overview" && (
         <div className="mt-6 grid gap-4">
+          <Card title="Publish safety gate">
+            {!data.publishingGate?.available ? (
+              <p className="text-sm text-destructive">
+                Publishing is unavailable until migrations 0007 and 0008 are applied.{" "}
+                {data.publishingGate?.error}
+              </p>
+            ) : data.publishingGate.blockers.filter(
+                (blocker) => blocker.blocker_count > 0,
+              ).length > 0 ? (
+              <ul className="grid gap-2 text-sm">
+                {data.publishingGate.blockers
+                  .filter((blocker) => blocker.blocker_count > 0)
+                  .map((blocker) => (
+                    <li
+                      key={blocker.category}
+                      className="rounded-md border border-destructive/30 bg-destructive/10 p-3"
+                    >
+                      <span className="font-semibold text-destructive">
+                        {blocker.category.replaceAll("_", " ")}
+                      </span>
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {blocker.blocker_count} blocker(s)
+                      </span>
+                      <p className="mt-1 text-xs text-muted-foreground">{blocker.details}</p>
+                    </li>
+                  ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-emerald-500">
+                The latest render passes the current publish checks.
+              </p>
+            )}
+          </Card>
           <Card title="Pipeline">
             <ul className="grid gap-2 text-sm">
               {(
@@ -777,7 +892,7 @@ function Workspace() {
                   ["Fact check", "fact_check"],
                   ["Storyboard", "storyboard"],
                   ["YouTube pack", "metadata"],
-                  ["3 short-form videos", "shorts"],
+                  ["Short-form videos", "shorts"],
                   ["Captions", "captions"],
                   ["Final quality check", "qc"],
                 ] as [string, string][]
@@ -812,6 +927,7 @@ function Workspace() {
               </button>
             </div>
           </Card>
+          <ProductionEventsPanel projectId={id} />
 
           {research && (
             <Card title="Angle & audience">
@@ -847,8 +963,8 @@ function Workspace() {
                 <p className="text-sm font-semibold">
                   {qualityChecks[0].status === "READY_TO_RENDER" ||
                   qualityChecks[0].status === "READY_FOR_CAPCUT"
-                    ? "Ready to render & publish"
-                    : "Needs attention"}
+                    ? "Ready to render; publishing gates still apply"
+                    : "Needs attention — resolve blocking findings"}
                 </p>
                 <ul className="mt-2 grid gap-1 text-sm text-muted-foreground">
                   {(
@@ -880,15 +996,351 @@ function Workspace() {
 
       {tab === "Sources & Rights" && (
         <div className="mt-6 grid gap-4">
+          <Card title="Media discovery and rights review">
+            <ProjectMediaRightsPanel projectId={id} />
+          </Card>
+          <Card title="Research workflow">
+            <p className="text-sm text-muted-foreground">
+              Choose a niche intelligence pack, capture source snapshots, review exact claim
+              quotations, then approve the research package before script generation.
+            </p>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="grid gap-1 text-xs font-medium">
+                Niche pack
+                <select
+                  value={selectedNichePackId}
+                  onChange={(event) => setSelectedNichePackId(event.target.value)}
+                  className="min-w-60 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  {NICHE_PACKS.map((pack) => (
+                    <option key={pack.id} value={pack.id}>
+                      {pack.displayName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
+                Max requests
+                <select
+                  value={researchSettings.maxRequests}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({ ...current, maxRequests: event.target.value }))
+                  }
+                  className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="2">2</option>
+                  <option value="4">4</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
+                Minimum sources
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={researchSettings.minimumSourceCount}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      minimumSourceCount: event.target.value,
+                    }))
+                  }
+                  className="w-24 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
+                Minimum primary sources (%)
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={researchSettings.minimumPrimarySourcePercent}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      minimumPrimarySourcePercent: event.target.value,
+                    }))
+                  }
+                  className="w-28 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
+                Freshness window (days; blank uses niche default)
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={researchSettings.freshnessWindowDays}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      freshnessWindowDays: event.target.value,
+                    }))
+                  }
+                  className="w-32 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
+                Language / region
+                <input
+                  value={researchSettings.languageRegion}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      languageRegion: event.target.value,
+                    }))
+                  }
+                  className="w-28 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                />
+              </label>
+              <span className="pb-2 text-xs text-muted-foreground">
+                Provider: Wikimedia · no per-request fee; AI extraction may incur configured charges · human review required
+              </span>
+              {project.channel_id && (
+                <label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={saveChannelResearchDefault}
+                    onChange={(event) => setSaveChannelResearchDefault(event.target.checked)}
+                  />
+                  Save as channel default
+                </label>
+              )}
+              <Action
+                busy={busy === "research"}
+                onClick={() =>
+                  act("research", () =>
+                    collectResearch({
+                      data: {
+                        projectId: id,
+                        nichePackId: selectedNichePackId,
+                        researchSettings: {
+                          provider: "mediawiki",
+                          maxRequests: Number(researchSettings.maxRequests),
+                          maxCostUsd: 0,
+                          ...(researchSettings.freshnessWindowDays.trim()
+                            ? { freshnessWindowDays: Number(researchSettings.freshnessWindowDays) }
+                            : {}),
+                          minimumSourceCount: Number(researchSettings.minimumSourceCount),
+                          minimumPrimarySourceRatio:
+                            Number(researchSettings.minimumPrimarySourcePercent) / 100,
+                          languageRegion: researchSettings.languageRegion,
+                          humanReviewMode: true,
+                        },
+                        saveAsChannelDefault: saveChannelResearchDefault,
+                      },
+                    }),
+                  )
+                }
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Collect / refresh research
+              </Action>
+            </div>
+            {data.researchPackage ? (
+              <div className="mt-4 grid gap-3 rounded-lg border border-border p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">
+                    {data.researchPackage.niche_pack_id} ·{" "}
+                    {data.researchPackage.review_status.replace("_", " ")}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    Completeness {data.researchPackage.completeness_score ?? 0}% · primary sources{" "}
+                    {Math.round(Number(data.researchPackage.primary_source_ratio ?? 0) * 100)}%
+                  </span>
+                </div>
+                {Array.isArray(data.researchPackage.research_questions) && (
+                  <div>
+                    <p className="text-xs font-semibold">Research questions</p>
+                    <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                      {data.researchPackage.research_questions
+                        .filter((question): question is string => typeof question === "string")
+                        .map((question, index) => (
+                          <li key={`${index}-${question}`}>{question}</li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+                {researchUnresolvedQuestions.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">
+                      {researchUnresolvedQuestions.map((question, index) => (
+                        <li key={`${index}-${question}`}>{question}</li>
+                      ))}
+                    </ul>
+                )}
+                {data.researchPackage.review_status === "review_required" && (
+                  <Action
+                    busy={busy === "research-approval"}
+                    disabled={!researchApprovalReady}
+                    onClick={() =>
+                      act("research-approval", () => approveResearch({ data: { projectId: id } }))
+                    }
+                  >
+                    <Check className="h-3.5 w-3.5" /> Approve reviewed research
+                  </Action>
+                )}
+              </div>
+            ) : (
+              <p className="mt-3 text-xs text-muted-foreground">
+                No source-backed research package yet. Apply migration 0009 if the research controls
+                are unavailable.
+              </p>
+            )}
+          </Card>
+
+          <Card title={`Research claims — ${researchPackageClaims.length}`}>
+            {researchPackageClaims.length > 0 ? (
+              <ul className="grid gap-3">
+                {researchPackageClaims.map((claim) => {
+                  const evidenceRows = (data.claimEvidence as any[]).filter(
+                    (evidence) => evidence.claim_id === claim.id,
+                  );
+                  return (
+                    <li key={claim.id} className="rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-medium">{claim.claim_text}</p>
+                        <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase">
+                          {claim.status.replace("_", " ")}
+                        </span>
+                      </div>
+                      {evidenceRows.length ? (
+                        <ul className="mt-2 grid gap-2">
+                          {evidenceRows.map((evidence) => (
+                            <li key={evidence.id} className="rounded border border-border/70 p-2 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  {evidence.support_position} · {evidence.reviewer_decision}
+                                </span>
+                                {evidence.reviewer_decision === "pending" && (
+                                  <span className="flex gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={busy === `evidence-${evidence.id}`}
+                                      className="rounded border border-emerald-600/40 px-2 py-1 text-emerald-700 disabled:opacity-50 dark:text-emerald-300"
+                                      onClick={() =>
+                                        act(`evidence-${evidence.id}`, () =>
+                                          reviewEvidence({
+                                            data: {
+                                              projectId: id,
+                                              claimId: claim.id,
+                                              evidenceId: evidence.id,
+                                              decision: "accepted",
+                                            },
+                                          }),
+                                        )
+                                      }
+                                    >
+                                      Accept
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy === `evidence-${evidence.id}`}
+                                      className="rounded border border-destructive/40 px-2 py-1 text-destructive disabled:opacity-50"
+                                      onClick={() =>
+                                        act(`evidence-${evidence.id}`, () =>
+                                          reviewEvidence({
+                                            data: {
+                                              projectId: id,
+                                              claimId: claim.id,
+                                              evidenceId: evidence.id,
+                                              decision: "rejected",
+                                            },
+                                          }),
+                                        )
+                                      }
+                                    >
+                                      Reject
+                                    </button>
+                                  </span>
+                                )}
+                              </div>
+                              {evidence.quotation && <p className="mt-2">“{evidence.quotation}”</p>}
+                              {evidence.location && (
+                                <p className="mt-1 text-muted-foreground">Location: {evidence.location}</p>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="mt-2 text-xs text-muted-foreground">No captured evidence.</p>
+                      )}
+                      <div className="mt-3 grid gap-2">
+                        <label className="grid gap-1 text-xs text-muted-foreground">
+                          Reviewer reason if this claim should not be used in the script
+                          <textarea
+                            value={claimExclusionNotes[claim.id] ?? ""}
+                            disabled={data.researchPackage?.review_status !== "review_required"}
+                            onChange={(event) =>
+                              setClaimExclusionNotes((current) => ({
+                                ...current,
+                                [claim.id]: event.target.value,
+                              }))
+                            }
+                            maxLength={2000}
+                            rows={2}
+                            className="rounded-md border border-border bg-background px-3 py-2 text-foreground"
+                          />
+                        </label>
+                        <Action
+                          busy={busy === `exclude-${claim.id}`}
+                          disabled={
+                            data.researchPackage?.review_status !== "review_required" ||
+                            (claimExclusionNotes[claim.id] ?? "").trim().length < 8
+                          }
+                          onClick={() =>
+                            act(`exclude-${claim.id}`, () =>
+                              excludeClaim({
+                                data: {
+                                  projectId: id,
+                                  claimId: claim.id,
+                                  reviewerNote: claimExclusionNotes[claim.id] ?? "",
+                                },
+                              }),
+                            )
+                          }
+                        >
+                          Exclude claim from this research package
+                        </Action>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No structured research claims yet.</p>
+            )}
+            {(data.claims as any[]).some(
+              (claim) => claim.status === "unsupported" && claim.reviewed_by,
+            ) && (
+              <div className="mt-4 border-t border-border pt-3">
+                <p className="text-xs font-semibold">Claims excluded by reviewer</p>
+                <ul className="mt-2 grid gap-2 text-xs text-muted-foreground">
+                  {(data.claims as any[])
+                    .filter((claim) => claim.status === "unsupported" && claim.reviewed_by)
+                    .map((claim) => (
+                      <li key={claim.id}>
+                        <span className="font-medium text-foreground">{claim.claim_text}</span>
+                        <span className="ml-2">{claim.reviewer_note}</span>
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+          </Card>
+
           <Card title="Publishing blockers">
-            {((data?.publishingBlockers ?? []) as any[]).filter((blocker) => Number(blocker.blocker_count) > 0).length > 0 ? (
+            {!data?.publishingGate.available ? (
+              <p className="text-sm text-destructive">
+                {data?.publishingGate.error ?? "Publish safety gate is unavailable."}
+              </p>
+            ) : data.publishingGate.blockers.filter((blocker) => blocker.blocker_count > 0).length > 0 ? (
               <ul className="grid gap-2 text-sm">
-                {((data?.publishingBlockers ?? []) as any[])
-                  .filter((blocker) => Number(blocker.blocker_count) > 0)
+                {data.publishingGate.blockers
+                  .filter((blocker) => blocker.blocker_count > 0)
                   .map((blocker) => (
                     <li key={blocker.category} className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
                       <span className="font-semibold text-destructive">
-                        {String(blocker.category).replace("_", " ")}
+                        {blocker.category.replace("_", " ")}
                       </span>
                       <span className="ml-2 text-xs text-muted-foreground">
                         {blocker.blocker_count} blocker(s)
@@ -1147,13 +1599,13 @@ function Workspace() {
                   act("shorts", () => regenShorts({ data: { projectId: id, force: true } }))
                 }
               >
-                <RefreshCw className="h-3.5 w-3.5" /> Regenerate all 3 shorts
+                <RefreshCw className="h-3.5 w-3.5" /> Regenerate configured shorts
               </Action>
             </div>
           </Card>
           {shortPackages.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No short-form packages yet. Continue production to generate three shorts
+              No short-form packages yet. Continue production to generate the configured shorts
               automatically.
             </p>
           ) : (
@@ -1301,6 +1753,7 @@ function Workspace() {
           scenes={scenes}
           isShort={isShort}
           initialVoiceover={data.voiceover}
+          publishReadiness={data.publishingGate}
         />
       )}
 
@@ -1573,16 +2026,18 @@ function Action({
   children,
   onClick,
   busy,
+  disabled,
 }: {
   children: React.ReactNode;
   onClick: () => void;
   busy?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      disabled={busy}
+      disabled={busy || disabled}
       className="mt-3 inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
     >
       {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

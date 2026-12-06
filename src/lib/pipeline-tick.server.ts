@@ -1,10 +1,12 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { workProject } from "@/lib/background.server";
+import { runCalendarTick } from "@/lib/calendar-tick.server";
 
 const MAX_PROJECTS_PER_TICK = 6;
 const WORK_BUDGET_MS = 45_000;
 
 export async function runPipelineTick() {
+  const calendarResult = await runCalendarTick();
   const now = new Date().toISOString();
   const { data: projects, error } = await supabaseAdmin
     .from("projects")
@@ -27,6 +29,8 @@ export async function runPipelineTick() {
   }
 
   return {
+    calendarSlotsProcessed: calendarResult.processed,
+    calendarSlotErrors: calendarResult.errors,
     selected: projects?.length ?? 0,
     completedWithoutThrowing: results.length - workerErrors,
     workerErrors,

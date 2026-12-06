@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SceneAnimationSpecSchema } from "./animation-spec.ts";
 
 export const AspectRatioSchema = z.enum(["16:9", "9:16", "1:1"]);
 export type AspectRatio = z.infer<typeof AspectRatioSchema>;
@@ -58,6 +59,7 @@ export const TimelineSceneSchema = z.object({
   caption_words: z.array(CaptionWordSchema).optional(),
   motion_graphic_text: z.string().max(42).optional(),
   asset_hash: z.string().optional(),
+  animation_spec: SceneAnimationSpecSchema.optional(),
 });
 export type TimelineScene = z.infer<typeof TimelineSceneSchema>;
 
@@ -142,7 +144,9 @@ export function createDefaultSettings(aspectRatio: AspectRatio = "16:9"): Render
   return base;
 }
 
-export function validateTimeline(timeline: unknown): { success: true; data: Timeline } | { success: false; errors: string[] } {
+export function validateTimeline(
+  timeline: unknown,
+): { success: true; data: Timeline } | { success: false; errors: string[] } {
   const result = TimelineSchema.safeParse(timeline);
   if (result.success) {
     return { success: true, data: result.data };

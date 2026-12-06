@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createReadStream } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { Database } from "@/integrations/supabase/types";
 import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/rendering/importer";
@@ -23,6 +24,8 @@ import type {
 } from "@/lib/rendering/timeline";
 import { inferRenderFinish } from "@/lib/visual-styles";
 import { callJson } from "@/lib/ai.server";
+import { createRenderManifest, detectAssetMime } from "@/lib/publishing/phase1.server";
+import { resolveOwnedAssetStoragePath } from "@/lib/rendering/asset-path";
 
 const MotionGraphicsSchema = {
   type: "object",
@@ -71,9 +74,7 @@ export const Route = createFileRoute("/api/render-video")({
 
         if (action === "list") {
           const allJobs = await listRecentJobs();
-          const filtered = projectId
-            ? allJobs.filter((j) => j.projectId === projectId)
-            : allJobs;
+          const filtered = projectId ? allJobs.filter((j) => j.projectId === projectId) : allJobs;
           return Response.json({ ok: true, jobs: filtered });
         }
 
@@ -185,9 +186,11 @@ export const Route = createFileRoute("/api/render-video")({
 
         const shortIndexRaw = formData.get("shortIndex") as string | null;
         const shortIndex =
-          shortIndexRaw !== null && /^\d+$/.test(shortIndexRaw) ? parseInt(shortIndexRaw, 10) : null;
+          shortIndexRaw !== null && /^\d+$/.test(shortIndexRaw)
+            ? parseInt(shortIndexRaw, 10)
+            : null;
         const aspectRatio =
-          shortIndex !== null ? "9:16" : ((formData.get("aspectRatio") as AspectRatio) || "16:9");
+          shortIndex !== null ? "9:16" : (formData.get("aspectRatio") as AspectRatio) || "16:9";
         const burnCaptions = formData.get("burnCaptions") !== "false";
         const kineticCaptions = formData.get("kineticCaptions") !== "false";
         const captionPosRaw = formData.get("captionPosition") as string | null;
@@ -336,15 +339,21 @@ export const Route = createFileRoute("/api/render-video")({
 
         // Apply any user-edited narration, duration, or camera overrides from form data
         for (const s of rawScenes) {
-          const customNarration = formData.get(`scene_narration_${s.scene_number}`) as string | null;
-          if (customNarration !== null && typeof customNarration === "string" && customNarration.trim()) {
+          const customNarration = formData.get(`scene_narration_${s.scene_number}`) as
+            string | null;
+          if (
+            customNarration !== null &&
+            typeof customNarration === "string" &&
+            customNarration.trim()
+          ) {
             s.narration = customNarration.trim();
           }
           const customCamera = formData.get(`scene_camera_${s.scene_number}`) as string | null;
           if (customCamera !== null && typeof customCamera === "string" && customCamera.trim()) {
             s.camera = customCamera.trim();
           }
-          const customDurationRaw = formData.get(`scene_duration_${s.scene_number}`) as string | null;
+          const customDurationRaw = formData.get(`scene_duration_${s.scene_number}`) as
+            string | null;
           if (customDurationRaw !== null && customDurationRaw.trim()) {
             const parsedDur = Number(customDurationRaw);
             if (Number.isFinite(parsedDur) && parsedDur >= 1.5 && parsedDur <= 120) {
@@ -464,37 +473,81 @@ export const Route = createFileRoute("/api/render-video")({
         // Process Scene Images:
         // Priority 1: User-uploaded custom image from form data
         // Priority 2: Stored Supabase scene image
+        let supabaseOrigin = "";
+        try {
+          supabaseOrigin = new URL(process.env["SUPABASE_URL"] ?? "").origin;
+        } catch {
+          supabaseOrigin = "";
+        }
         for (const s of rawScenes) {
           const sceneNum = s.scene_number;
           const customImageFile = formData.get(`scene_image_${sceneNum}`) as File | null;
-          const targetImagePath = path.join(assetsDir, `scene-${String(sceneNum).padStart(3, "0")}.png`);
 
           if (customImageFile && typeof customImageFile === "object" && customImageFile.size > 0) {
+            if (customImageFile.size > 50 * 1024 * 1024) {
+              return jsonError(`Scene ${sceneNum} image exceeds the 50 MB limit.`, 413);
+            }
             const buf = Buffer.from(await customImageFile.arrayBuffer());
+            let detected: ReturnType<typeof detectAssetMime>;
+            try {
+              detected = detectAssetMime(buf);
+            } catch {
+              return jsonError(`Scene ${sceneNum} upload is not a supported image format.`, 415);
+            }
+            if (!detected.mimeType.startsWith("image/")) {
+              return jsonError(`Scene ${sceneNum} upload must be an image.`, 415);
+            }
+            const targetImagePath = path.join(
+              assetsDir,
+              `scene-${String(sceneNum).padStart(3, "0")}.${detected.extension}`,
+            );
             await fs.writeFile(targetImagePath, buf);
           } else if (s.image_url) {
-            // Attempt to fetch from Supabase Storage
+            const objectPath = resolveOwnedAssetStoragePath(
+              s.image_url,
+              supabaseOrigin,
+              userId,
+              projectId,
+            );
+            if (!objectPath) continue;
             try {
-              let storageRef = s.image_url;
-              if (storageRef.startsWith("storage://generated-assets/")) {
-                const objectPath = storageRef.slice("storage://generated-assets/".length);
-                const { data: fileBlob } = await admin.storage
-                  .from("generated-assets")
-                  .download(objectPath);
-                if (fileBlob) {
-                  const buf = Buffer.from(await fileBlob.arrayBuffer());
-                  await fs.writeFile(targetImagePath, buf);
+              const { data: fileBlob, error: storageError } = await admin.storage
+                .from("generated-assets")
+                .download(objectPath);
+              if (storageError) throw new Error(storageError.message);
+              if (fileBlob) {
+                const buf = Buffer.from(await fileBlob.arrayBuffer());
+                const detected = detectAssetMime(buf);
+                if (!detected.mimeType.startsWith("image/")) {
+                  return jsonError(`Stored scene ${sceneNum} asset is not an image.`, 415);
                 }
-              } else if (storageRef.startsWith("http://") || storageRef.startsWith("https://")) {
-                const resp = await fetch(storageRef);
-                if (resp.ok) {
-                  const buf = Buffer.from(await resp.arrayBuffer());
-                  await fs.writeFile(targetImagePath, buf);
-                }
+                const targetImagePath = path.join(
+                  assetsDir,
+                  `scene-${String(sceneNum).padStart(3, "0")}.${detected.extension}`,
+                );
+                await fs.writeFile(targetImagePath, buf);
               }
             } catch (err) {
-              console.warn(`[render-video] Could not download scene ${sceneNum} image:`, err);
+              console.warn(
+                `[render-video] Could not load project-owned scene ${sceneNum} image:`,
+                err,
+              );
             }
+          }
+        }
+
+        let captionSrt = shortIndex === null ? captionsRes.data?.srt : undefined;
+        if (voiceoverPath && !captionSrt?.trim()) {
+          const { transcribeWithWhisperCpp } = await import("@/lib/rendering/whisper-cpp.server");
+          try {
+            captionSrt =
+              (await transcribeWithWhisperCpp({ audioPath: voiceoverPath, outputDir: tempJobDir }))
+                ?.srt ?? captionSrt;
+          } catch (error) {
+            return jsonError(
+              error instanceof Error ? error.message : "Local transcription failed.",
+              503,
+            );
           }
         }
 
@@ -507,7 +560,10 @@ export const Route = createFileRoute("/api/render-video")({
             visual_style: project.visual_style,
             pipeline:
               shortIndex !== null
-                ? { ...(project.pipeline as Record<string, unknown> | undefined), type: "standalone_short" }
+                ? {
+                    ...(project.pipeline as Record<string, unknown> | undefined),
+                    type: "standalone_short",
+                  }
                 : (project.pipeline as any),
           },
           script: scriptRes.data ? { body: scriptRes.data.body } : undefined,
@@ -519,7 +575,7 @@ export const Route = createFileRoute("/api/render-video")({
             camera: s.camera,
             image_prompt: s.image_prompt,
           })),
-          captions: shortIndex === null && captionsRes.data ? { srt: captionsRes.data.srt } : undefined,
+          captions: captionSrt ? { srt: captionSrt } : undefined,
         };
 
         const validFinishes: VisualFinish[] = [
@@ -558,8 +614,61 @@ export const Route = createFileRoute("/api/render-video")({
         });
         timeline.output_filename = `${renderId}.mp4`;
 
-        // Launch render job in background
-        const job = await createAndRunRenderJob({ timeline });
+        const jobId = `job_${randomUUID()}`;
+        const sceneOrigins = new Map<string, string>();
+        for (const scene of rawScenes) {
+          const timelineSceneId = scene.id || `scene-${scene.scene_number}`;
+          const customImage = formData.get(`scene_image_${scene.scene_number}`);
+          const origin =
+            customImage instanceof File && customImage.size > 0
+              ? "user_upload"
+              : scene.image_url?.startsWith("storage://generated-assets/")
+                ? "existing_private_storage_asset"
+                : scene.image_url
+                  ? "external_image"
+                  : "render_fallback_or_generated";
+          sceneOrigins.set(timelineSceneId, origin);
+        }
+
+        try {
+          await createRenderManifest({
+            supabase: admin,
+            userId,
+            jobId,
+            timeline,
+            sceneOrigins,
+          });
+        } catch (error) {
+          console.error("[render-video] Could not register render inputs.", error);
+          return jsonError(
+            error instanceof Error ? error.message : "Could not register render inputs.",
+            503,
+          );
+        }
+
+        let job;
+        try {
+          job = await createAndRunRenderJob({ timeline, jobId });
+        } catch (error) {
+          await admin
+            .from("render_manifests")
+            .update({ status: "failed" })
+            .eq("project_id", projectId)
+            .eq("job_id", jobId);
+          return jsonError(
+            error instanceof Error ? error.message : "Could not start the render job.",
+            500,
+          );
+        }
+
+        try {
+          await fs.rm(tempJobDir, { recursive: true, force: true });
+        } catch (error) {
+          console.warn(
+            "[render-video] Temporary staging files could not be removed:",
+            error instanceof Error ? error.message : "Unexpected cleanup error.",
+          );
+        }
 
         return Response.json({
           ok: true,

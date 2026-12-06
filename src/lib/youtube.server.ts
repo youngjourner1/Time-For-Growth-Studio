@@ -6,6 +6,9 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { isYoutubeVisibilityPromotion } from "@/lib/publishing/gates";
+import { buildYoutubeUploadStatus } from "@/lib/publishing/youtube-status";
+import { buildAnalyticsSnapshotRows } from "@/lib/growth/analytics-snapshots";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -709,23 +712,44 @@ export async function getYoutubeAnalytics(userId: string, youtubeChannelId?: str
     ids: `channel==${connection.channel_id}`,
     startDate: formatDate(start),
     endDate: formatDate(end),
-    metrics: "views,estimatedMinutesWatched,subscribersGained",
+    metrics:
+      "views,estimatedMinutesWatched,subscribersGained,impressions,impressionsClickThroughRate,averageViewDuration,likes,comments",
     dimensions: "day",
     sort: "day",
   }).toString();
+  type AnalyticsReport = {
+    columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
+    rows?: Array<Array<string | number | null>>;
+  };
+  let report: AnalyticsReport;
   try {
-    return await googleJson<{
-      columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
-      rows?: Array<Array<string | number | null>>;
-    }>(url.toString(), accessToken);
+    report = await googleJson<AnalyticsReport>(url.toString(), accessToken);
   } catch {
-    // Fallback to channel==MINE if brand-account id syntax returns forbidden
+    // Fallback to channel==MINE if brand-account id syntax returns forbidden.
     url.searchParams.set("ids", "channel==MINE");
-    return googleJson<{
-      columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
-      rows?: Array<Array<string | number | null>>;
-    }>(url.toString(), accessToken);
+    report = await googleJson<AnalyticsReport>(url.toString(), accessToken);
   }
+
+  const sampledAt = new Date();
+  const refreshBucket = Math.floor(sampledAt.getTime() / (6 * 60 * 60 * 1000));
+  const snapshots = buildAnalyticsSnapshotRows({
+    userId,
+    youtubeChannelId: connection.channel_id,
+    periodStart: formatDate(start),
+    periodEnd: formatDate(end),
+    sampledAt: sampledAt.toISOString(),
+    refreshBucket,
+    report,
+  });
+  if (snapshots.length) {
+    const { error: saveError } = await supabaseAdmin
+      .from("youtube_analytics_snapshots")
+      .upsert(snapshots, { onConflict: "snapshot_key", ignoreDuplicates: true });
+    if (saveError) {
+      throw new Error(`Could not persist YouTube analytics snapshots: ${saveError.message}`);
+    }
+  }
+  return report;
 }
 
 export async function updateYoutubeVideo(
@@ -751,6 +775,15 @@ export async function updateYoutubeVideo(
   const video = existing.items?.[0];
   if (!video?.snippet || !video.status)
     throw new Error("YouTube video was not found or cannot be edited.");
+  const currentPrivacyStatus =
+    typeof video.status["privacyStatus"] === "string"
+      ? video.status["privacyStatus"]
+      : undefined;
+  if (isYoutubeVisibilityPromotion(currentPrivacyStatus, input.privacyStatus)) {
+    throw new Error(
+      "Video visibility can only be promoted through the approved project-render publishing workflow.",
+    );
+  }
   const snippet = {
     ...video.snippet,
     title: input.title,
@@ -955,27 +988,6 @@ export async function streamYoutubeThumbnailUpload(
   return (await response.json()) as { items?: unknown[] };
 }
 
-export function buildYoutubeUploadStatus(
-  privacyStatus: "private" | "unlisted" | "public",
-  publishAt?: string,
-) {
-  if (publishAt) {
-    const parsed = new Date(publishAt);
-    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
-      throw new Error("Scheduled publish time must be a valid future date and time.");
-    }
-    return {
-      privacyStatus: "private" as const,
-      publishAt: parsed.toISOString(),
-      selfDeclaredMadeForKids: false,
-    };
-  }
-  return {
-    privacyStatus,
-    selfDeclaredMadeForKids: false,
-  };
-}
-
 export async function streamYoutubeVideoUpload(
   userId: string,
   request: Request,
@@ -984,6 +996,7 @@ export async function streamYoutubeVideoUpload(
     description: string;
     tags: string[];
     privacyStatus: "private" | "unlisted" | "public";
+    containsSyntheticMedia?: boolean;
     publishAt?: string;
     youtubeChannelId?: string;
   },
@@ -1000,7 +1013,11 @@ export async function streamYoutubeVideoUpload(
   if (!contentType.startsWith("video/")) throw new Error("Upload a supported video file.");
   if (!request.body) throw new Error("The video upload body is empty.");
 
-  const statusPayload = buildYoutubeUploadStatus(input.privacyStatus, input.publishAt);
+  const statusPayload = buildYoutubeUploadStatus(
+    input.privacyStatus,
+    input.publishAt,
+    input.containsSyntheticMedia ?? false,
+  );
   const { accessToken } = await getAccessToken(userId, input.youtubeChannelId);
   const startResponse = await fetch(
     "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
@@ -1044,6 +1061,7 @@ export async function publishLocalVideoToYoutube(
     description: string;
     tags: string[];
     privacyStatus: "private" | "unlisted" | "public";
+    containsSyntheticMedia: boolean;
     publishAt?: string;
     youtubeChannelId?: string;
     thumbnailBytes?: { bytes: Uint8Array; contentType: "image/png" | "image/jpeg" };
@@ -1058,7 +1076,11 @@ export async function publishLocalVideoToYoutube(
     throw new Error("Rendered video file is missing or exceeds YouTube's 2 GB limit.");
   }
 
-  const statusPayload = buildYoutubeUploadStatus(input.privacyStatus, input.publishAt);
+  const statusPayload = buildYoutubeUploadStatus(
+    input.privacyStatus,
+    input.publishAt,
+    input.containsSyntheticMedia,
+  );
   const { accessToken } = await getAccessToken(userId, input.youtubeChannelId);
 
   const startResponse = await fetch(

@@ -51,6 +51,12 @@ export const Route = createFileRoute("/api/youtube/upload")({
         } catch {
           return jsonError("Video metadata is invalid.", 400);
         }
+        if (metadata.privacyStatus !== "private" || metadata.publishAt !== undefined) {
+          return jsonError(
+            "Direct uploads are limited to unscheduled private drafts. Use the approved project render workflow for unlisted or public publishing.",
+            403,
+          );
+        }
 
         try {
           const { streamYoutubeVideoUpload } = await import("@/lib/youtube.server");

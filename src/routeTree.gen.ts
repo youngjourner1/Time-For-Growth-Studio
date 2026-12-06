@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as AuthRouteImport } from './routes/auth'
+import { Route as AuthenticatedCalendarRouteImport } from './routes/_authenticated/calendar'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated/create'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
@@ -19,6 +20,7 @@ import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedYoutubeRouteImport } from './routes/_authenticated/youtube'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
+import { Route as ApiMediaUploadRouteImport } from './routes/api/media-upload'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
 import { Route as ApiYoutubePublishRenderRouteImport } from './routes/api/youtube/publish-render'
@@ -41,6 +43,11 @@ const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AuthenticatedCalendarRoute = AuthenticatedCalendarRouteImport.update({
+  id: '/calendar',
+  path: '/calendar',
+  getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
   id: '/channels',
@@ -75,6 +82,11 @@ const ApiGenerateImageRoute = ApiGenerateImageRouteImport.update({
 const ApiGenerateMusicRoute = ApiGenerateMusicRouteImport.update({
   id: '/api/generate-music',
   path: '/api/generate-music',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMediaUploadRoute = ApiMediaUploadRouteImport.update({
+  id: '/api/media-upload',
+  path: '/api/media-upload',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiRenderVideoRoute = ApiRenderVideoRouteImport.update({
@@ -122,6 +134,7 @@ const ApiYoutubeOauthStartRoute = ApiYoutubeOauthStartRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/calendar': typeof AuthenticatedCalendarRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/create': typeof AuthenticatedCreateRoute
   '/settings': typeof AuthenticatedSettingsRoute
@@ -129,6 +142,7 @@ export interface FileRoutesByFullPath {
   '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
@@ -141,6 +155,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/auth': typeof AuthRoute
+  '/calendar': typeof AuthenticatedCalendarRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/create': typeof AuthenticatedCreateRoute
   '/settings': typeof AuthenticatedSettingsRoute
@@ -148,6 +163,7 @@ export interface FileRoutesByTo {
   '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
@@ -162,6 +178,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/auth': typeof AuthRoute
+  '/_authenticated/calendar': typeof AuthenticatedCalendarRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/create': typeof AuthenticatedCreateRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
@@ -169,6 +186,7 @@ export interface FileRoutesById {
   '/_authenticated/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
@@ -183,6 +201,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/auth'
+    | '/calendar'
     | '/channels'
     | '/create'
     | '/settings'
@@ -190,6 +209,7 @@ export interface FileRouteTypes {
     | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/media-upload'
     | '/api/render-video'
     | '/projects/$id'
     | '/api/youtube/publish-render'
@@ -202,6 +222,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/auth'
+    | '/calendar'
     | '/channels'
     | '/create'
     | '/settings'
@@ -209,6 +230,7 @@ export interface FileRouteTypes {
     | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/media-upload'
     | '/api/render-video'
     | '/projects/$id'
     | '/api/youtube/publish-render'
@@ -222,6 +244,7 @@ export interface FileRouteTypes {
     | '/'
     | '/_authenticated'
     | '/auth'
+    | '/_authenticated/calendar'
     | '/_authenticated/channels'
     | '/_authenticated/create'
     | '/_authenticated/settings'
@@ -229,6 +252,7 @@ export interface FileRouteTypes {
     | '/_authenticated/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/media-upload'
     | '/api/render-video'
     | '/_authenticated/projects/$id'
     | '/api/youtube/publish-render'
@@ -245,6 +269,7 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRoute
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
   ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
+  ApiMediaUploadRoute: typeof ApiMediaUploadRoute
   ApiRenderVideoRoute: typeof ApiRenderVideoRoute
   ApiYoutubePublishRenderRoute: typeof ApiYoutubePublishRenderRoute
   ApiYoutubeThumbnailRoute: typeof ApiYoutubeThumbnailRoute
@@ -276,6 +301,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/auth'
       preLoaderRoute: typeof AuthRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/calendar': {
+      id: '/_authenticated/calendar'
+      path: '/calendar'
+      fullPath: '/calendar'
+      preLoaderRoute: typeof AuthenticatedCalendarRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/channels': {
       id: '/_authenticated/channels'
@@ -324,6 +356,13 @@ declare module '@tanstack/react-router' {
       path: '/api/generate-music'
       fullPath: '/api/generate-music'
       preLoaderRoute: typeof ApiGenerateMusicRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/media-upload': {
+      id: '/api/media-upload'
+      path: '/api/media-upload'
+      fullPath: '/api/media-upload'
+      preLoaderRoute: typeof ApiMediaUploadRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/render-video': {
@@ -386,6 +425,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedCalendarRoute: typeof AuthenticatedCalendarRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedCreateRoute: typeof AuthenticatedCreateRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
@@ -395,6 +435,7 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedCalendarRoute: AuthenticatedCalendarRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedCreateRoute: AuthenticatedCreateRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
@@ -412,6 +453,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRoute,
   ApiGenerateImageRoute: ApiGenerateImageRoute,
   ApiGenerateMusicRoute: ApiGenerateMusicRoute,
+  ApiMediaUploadRoute: ApiMediaUploadRoute,
   ApiRenderVideoRoute: ApiRenderVideoRoute,
   ApiYoutubePublishRenderRoute: ApiYoutubePublishRenderRoute,
   ApiYoutubeThumbnailRoute: ApiYoutubeThumbnailRoute,

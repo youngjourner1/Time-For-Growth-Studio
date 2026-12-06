@@ -1,3 +1,5 @@
+import { decryptUserSecret } from "./user-secrets.server.ts";
+
 export type MediaProvider = "openrouter" | "gemini";
 export type MediaKind = "image" | "audio";
 
@@ -29,7 +31,7 @@ function savedKeyFor(
   if (typeof apiKey !== "string" || !apiKey.trim()) {
     throw new Error(`The selected ${provider} key has no API key configured.`);
   }
-  return apiKey;
+  return decryptUserSecret(apiKey);
 }
 
 const PREFERRED_MODELS: Record<MediaProvider, Record<MediaKind, string>> = {
@@ -83,8 +85,7 @@ export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfi
     );
 
   const activeKey =
-    findEnabledKey(provider) ??
-    findEnabledKey(provider === "gemini" ? "openrouter" : "gemini");
+    findEnabledKey(provider) ?? findEnabledKey(provider === "gemini" ? "openrouter" : "gemini");
 
   if (activeKey) {
     const resolvedProvider = activeKey["provider"] as MediaProvider;
@@ -95,7 +96,7 @@ export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfi
     return {
       provider: resolvedProvider,
       model: resolvedModel,
-      apiKey: String(activeKey["apiKey"]),
+      apiKey: decryptUserSecret(String(activeKey["apiKey"])),
     };
   }
 
@@ -127,7 +128,10 @@ export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfi
   throw new Error(`Choose a ${provider} key and ${kind} model in Settings first.`);
 }
 
-export function getOpenRouterMediaConfig(prefs: unknown, kind: MediaKind): Omit<MediaConfig, "provider"> {
+export function getOpenRouterMediaConfig(
+  prefs: unknown,
+  kind: MediaKind,
+): Omit<MediaConfig, "provider"> {
   const config = getMediaConfig(prefs, kind);
   if (config.provider !== "openrouter") {
     throw new Error(`Choose an OpenRouter ${kind} model in Settings first.`);
@@ -167,5 +171,5 @@ export function getGeminiMusicConfig(prefsValue: unknown): Omit<MediaConfig, "pr
     typeof modelValue === "string" && modelValue.trim()
       ? modelValue.trim()
       : "lyria-3-clip-preview";
-  return { apiKey, model };
+  return { apiKey: decryptUserSecret(apiKey), model };
 }

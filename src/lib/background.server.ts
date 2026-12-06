@@ -17,18 +17,25 @@ import { generateVoiceover } from "./voiceover.server";
 import { OPENROUTER_VOICES } from "./openrouter-voices";
 import { GEMINI_TTS_VOICES } from "./gemini-models";
 import { isEdgeTtsVoice } from "./edge-tts.server";
+import type { Json } from "@/integrations/supabase/types";
+import {
+  classifyProductionError,
+  getRetryDelayMs,
+  isProductionJobClaimable,
+} from "./production/calendar";
+import { redactSensitiveText } from "./security/redaction";
 
 const LOCK_SECONDS = 150;
 const HEARTBEAT_MS = 25_000;
 const MAX_ATTEMPTS = 6;
 
-type PipelineValue = Record<string, unknown>;
+type PipelineValue = Record<string, Json>;
 
 async function setPipelineKey(
   ctx: CoreCtx,
   projectId: string,
   key: string,
-  value: unknown,
+  value: Json | undefined,
   lockToken: string,
 ) {
   const { data, error: readError } = await ctx.supabase
@@ -47,7 +54,7 @@ async function setPipelineKey(
 
   const { data: updated, error } = await ctx.supabase
     .from("projects")
-    .update({ pipeline: pipeline as any, updated_at: new Date().toISOString() })
+    .update({ pipeline: pipeline as Json, updated_at: new Date().toISOString() })
     .eq("id", projectId)
     .eq("bg_lock_token", lockToken)
     .select("id")
@@ -94,12 +101,7 @@ async function advanceOnce(
     ) {
       throw new Error("The queued voiceover task is invalid. Queue it again from the Render tab.");
     }
-    await generateVoiceover(
-      ctx,
-      projectId,
-      voice,
-      requestId,
-    );
+    await generateVoiceover(ctx, projectId, voice, requestId);
     await setPipelineKey(ctx, projectId, "background_task", undefined, lockToken);
     return { done: true, note: "Voiceover ready" };
   }
@@ -145,7 +147,7 @@ async function advanceOnce(
   }
   if (!p["shorts"]) {
     await runShortsCore({ context: ctx, data });
-    return { done: false, note: "Three short-form video packages ready" };
+    return { done: false, note: "Short-form packages ready" };
   }
   if (!p["captions"]) {
     await buildCaptionsCore({ context: ctx, data });
@@ -189,10 +191,279 @@ async function renewLease(ctx: CoreCtx, projectId: string, lockToken: string) {
   return Boolean(data);
 }
 
+type ActiveProductionJob = {
+  id: string;
+  projectId: string;
+  runId: string;
+  inputHash: string;
+  attemptId: string;
+  attemptCount: number;
+  maxAttempts: number;
+  workerId: string;
+  startedAt: string;
+};
+
+async function claimProductionJob(
+  ctx: CoreCtx,
+  projectId: string,
+): Promise<ActiveProductionJob | "deferred" | null> {
+  const { data: job, error: readError } = await ctx.supabase
+    .from("production_jobs")
+    .select("id,run_id,input_hash,status,attempt_count,max_attempts,available_at,lease_until")
+    .eq("project_id", projectId)
+    .in("job_type", ["pipeline", "voiceover"])
+    .in("status", ["queued", "retry_wait", "running"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (readError) throw new Error(`Could not load the durable production job: ${readError.message}`);
+  if (!job) return null;
+
+  const nowMs = Date.now();
+  if (!isProductionJobClaimable(job.status, job.available_at, job.lease_until, nowMs)) {
+    return "deferred";
+  }
+
+  const workerId = `pipeline:${crypto.randomUUID()}`;
+  const attemptCount = job.attempt_count + 1;
+  const now = new Date(nowMs).toISOString();
+  const leaseUntil = new Date(nowMs + LOCK_SECONDS * 1000).toISOString();
+  const { data: claimed, error: claimError } = await ctx.supabase
+    .from("production_jobs")
+    .update({
+      status: "running",
+      attempt_count: attemptCount,
+      worker_id: workerId,
+      lease_until: leaseUntil,
+      heartbeat_at: now,
+      ...(job.status === "queued" ? { started_at: now } : {}),
+      updated_at: now,
+    })
+    .eq("id", job.id)
+    .in("status", ["queued", "retry_wait", "running"])
+    .select("id")
+    .maybeSingle();
+  if (claimError)
+    throw new Error(`Could not claim the durable production job: ${claimError.message}`);
+  if (!claimed) return null;
+
+  const { error: runError } = await ctx.supabase
+    .from("production_runs")
+    .update({ status: "running", started_at: now })
+    .eq("id", job.run_id);
+  if (runError) throw new Error(`Could not start the production run: ${runError.message}`);
+
+  const { error: abandonedError } = await ctx.supabase
+    .from("job_attempts")
+    .update({ status: "abandoned", ended_at: now })
+    .eq("job_id", job.id)
+    .eq("status", "running")
+    .lt("attempt_number", attemptCount);
+  if (abandonedError)
+    throw new Error(`Could not recover a stale job attempt: ${abandonedError.message}`);
+
+  const { data: attempt, error: attemptError } = await ctx.supabase
+    .from("job_attempts")
+    .insert({
+      job_id: job.id,
+      attempt_number: attemptCount,
+      worker_id: workerId,
+      status: "running",
+    })
+    .select("id")
+    .single();
+  if (attemptError) throw new Error(`Could not record the job attempt: ${attemptError.message}`);
+  return {
+    id: job.id,
+    projectId,
+    runId: job.run_id,
+    inputHash: job.input_hash,
+    attemptId: attempt.id,
+    attemptCount,
+    maxAttempts: job.max_attempts,
+    workerId,
+    startedAt: now,
+  };
+}
+
+async function recordJobHeartbeat(ctx: CoreCtx, job: ActiveProductionJob) {
+  const now = new Date();
+  const { data, error } = await ctx.supabase
+    .from("production_jobs")
+    .update({
+      heartbeat_at: now.toISOString(),
+      lease_until: new Date(now.getTime() + LOCK_SECONDS * 1000).toISOString(),
+      updated_at: now.toISOString(),
+    })
+    .eq("id", job.id)
+    .eq("worker_id", job.workerId)
+    .eq("status", "running")
+    .select("id")
+    .maybeSingle();
+  if (error) throw new Error(`Could not renew the durable job lease: ${error.message}`);
+  return Boolean(data);
+}
+
+function stageOutputForNote(note: string) {
+  const scriptSection = /^Script section (\d+) of \d+ written$/.exec(note);
+  if (scriptSection) return { stage: "script", key: `section:${scriptSection[1]}` };
+  const storyboardChunk = /^Storyboard batch (\d+) of \d+ done$/.exec(note);
+  if (storyboardChunk) return { stage: "storyboard", key: `batch:${storyboardChunk[1]}` };
+  const fixedStages: Record<string, string> = {
+    "Research and outline ready": "research",
+    "Fact check finished": "fact_check",
+    "YouTube pack ready": "metadata",
+    "Short-form packages ready": "shorts",
+    "Captions ready": "captions",
+    "Final quality check finished": "quality_control",
+    "Voiceover ready": "voiceover",
+    "Final short quality check finished": "quality_control",
+  };
+  const stage = fixedStages[note];
+  return stage ? { stage, key: "complete" } : null;
+}
+
+async function saveStageOutput(
+  ctx: CoreCtx,
+  job: ActiveProductionJob,
+  projectId: string,
+  note: string,
+  durationMs: number,
+) {
+  const output = stageOutputForNote(note);
+  if (!output) return;
+  const { error } = await ctx.supabase.rpc("record_production_stage_output", {
+    _run_id: job.runId,
+    _stage: output.stage,
+    _idempotency_key: output.key,
+    _input_hash: job.inputHash,
+    _output_manifest: { projectId, note },
+  });
+  if (error) throw new Error(`Could not save stage output: ${error.message}`);
+  const { error: eventError } = await ctx.supabase.from("production_job_events").upsert(
+    {
+      event_key: `${job.attemptId}:${output.stage}:${output.key}`,
+      user_id: ctx.userId,
+      project_id: projectId,
+      run_id: job.runId,
+      job_id: job.id,
+      attempt_id: job.attemptId,
+      stage: output.stage,
+      event_name: "stage_completed",
+      duration_ms: durationMs,
+      retry_count: Math.max(0, job.attemptCount - 1),
+      input_hash: job.inputHash,
+    },
+    { onConflict: "event_key", ignoreDuplicates: true },
+  );
+  if (eventError) {
+    console.error(
+      `[observability] Could not persist stage event: ${redactSensitiveText(eventError.message)}`,
+    );
+  }
+}
+
+async function finishProductionJob(ctx: CoreCtx, job: ActiveProductionJob) {
+  const now = new Date().toISOString();
+  const { error } = await ctx.supabase.rpc("complete_production_job", {
+    _job_id: job.id,
+    _worker_id: job.workerId,
+    _attempt_id: job.attemptId,
+    _run_id: job.runId,
+    _output_manifest: { runId: job.runId, completedAt: now },
+  });
+  if (error) throw new Error(`Could not finish the production job: ${error.message}`);
+  const { error: eventError } = await ctx.supabase.from("production_job_events").upsert(
+    {
+      event_key: `${job.attemptId}:job_succeeded`,
+      user_id: ctx.userId,
+      project_id: job.projectId,
+      run_id: job.runId,
+      job_id: job.id,
+      attempt_id: job.attemptId,
+      event_name: "job_succeeded",
+      duration_ms: Math.max(0, Date.now() - Date.parse(job.startedAt)),
+      retry_count: Math.max(0, job.attemptCount - 1),
+      input_hash: job.inputHash,
+    },
+    { onConflict: "event_key", ignoreDuplicates: true },
+  );
+  if (eventError) {
+    console.error(
+      `[observability] Could not persist completion event: ${redactSensitiveText(eventError.message)}`,
+    );
+  }
+}
+
+async function failProductionJob(ctx: CoreCtx, job: ActiveProductionJob, error: unknown) {
+  const classification = classifyProductionError(error);
+  const exhausted = job.attemptCount >= job.maxAttempts;
+  const status =
+    classification.retryable && !exhausted
+      ? "retry_wait"
+      : classification.errorClass === "blocked"
+        ? "blocked"
+        : "failed";
+  const now = new Date();
+  const availableAt = new Date(
+    now.getTime() +
+      getRetryDelayMs(job.attemptCount, { baseDelaySeconds: 60, maxDelaySeconds: 3600 }),
+  ).toISOString();
+  const message = classification.message.slice(0, 2000);
+  const { error: jobError } = await ctx.supabase.rpc("record_production_job_failure", {
+    _job_id: job.id,
+    _worker_id: job.workerId,
+    _attempt_id: job.attemptId,
+    _run_id: job.runId,
+    _status: status,
+    _error_class: classification.errorClass,
+    _error_message: message,
+    _available_at: status === "retry_wait" ? availableAt : now.toISOString(),
+  });
+  if (jobError)
+    throw new Error(`Could not persist the production job failure: ${jobError.message}`);
+  const { error: eventError } = await ctx.supabase.from("production_job_events").upsert(
+    {
+      event_key: `${job.attemptId}:job_failed`,
+      user_id: ctx.userId,
+      project_id: job.projectId,
+      run_id: job.runId,
+      job_id: job.id,
+      attempt_id: job.attemptId,
+      event_name: "job_failed",
+      retry_count: Math.max(0, job.attemptCount - 1),
+      input_hash: job.inputHash,
+      error_class: classification.errorClass,
+      details: { nextStatus: status },
+    },
+    { onConflict: "event_key", ignoreDuplicates: true },
+  );
+  if (eventError) {
+    console.error(
+      `[observability] Could not persist failure event: ${redactSensitiveText(eventError.message)}`,
+    );
+  }
+  return status;
+}
+
 /** Works on one project until it finishes or the time budget runs out. */
 export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: number) {
   const lockToken = await claim(ctx, projectId);
   if (!lockToken) return;
+  const activeJob = await claimProductionJob(ctx, projectId);
+  if (activeJob === "deferred") {
+    const { error } = await ctx.supabase
+      .from("projects")
+      .update({
+        bg_locked_until: null,
+        bg_lock_token: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", projectId)
+      .eq("bg_lock_token", lockToken);
+    if (error) throw new Error(`Could not release a deferred project lock: ${error.message}`);
+    return;
+  }
 
   const workerContext: CoreCtx = { ...ctx, lockToken };
   const start = Date.now();
@@ -201,9 +472,15 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
   const heartbeat = setInterval(() => {
     if (renewalInProgress || lockLost) return;
     renewalInProgress = true;
-    void renewLease(workerContext, projectId, lockToken)
-      .then((owned) => {
-        if (!owned) lockLost = true;
+    const heartbeat = activeJob
+      ? Promise.all([
+          renewLease(workerContext, projectId, lockToken),
+          recordJobHeartbeat(workerContext, activeJob),
+        ])
+      : renewLease(workerContext, projectId, lockToken).then((owned) => [owned, true] as const);
+    void heartbeat
+      .then(([owned, jobOwned]) => {
+        if (!owned || !jobOwned) lockLost = true;
       })
       .catch((error) => {
         // A temporary database error is logged and the next heartbeat retries.
@@ -220,11 +497,21 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
       if (lockLost)
         throw new Error("The background job lock was lost. The job will resume on the next tick.");
       try {
+        const stepStartedAt = Date.now();
         const res = await advanceOnce(workerContext, projectId, lockToken);
         if (lockLost)
           throw new Error(
             "The background job lock was lost. The job will resume on the next tick.",
           );
+        if (activeJob) {
+          await saveStageOutput(
+            workerContext,
+            activeJob,
+            projectId,
+            res.note,
+            Date.now() - stepStartedAt,
+          );
+        }
 
         const { data: updated, error } = await workerContext.supabase
           .from("projects")
@@ -244,10 +531,16 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           throw new Error(
             "The background job lock was lost. The job will resume on the next tick.",
           );
-        if (res.done) return;
+        if (res.done) {
+          if (activeJob) await finishProductionJob(workerContext, activeJob);
+          return;
+        }
       } catch (err) {
         if (lockLost) return;
-        const message = err instanceof Error ? err.message : "A production step failed.";
+        const message = redactSensitiveText(
+          err instanceof Error ? err.message : "A production step failed.",
+        );
+        const jobStatus = activeJob ? await failProductionJob(workerContext, activeJob, err) : null;
         const { data: project, error: readError } = await workerContext.supabase
           .from("projects")
           .select("bg_attempts,pipeline")
@@ -269,7 +562,11 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           .update({
             bg_attempts: attempts,
             bg_error: message.slice(0, 2000),
-            ...(isVoiceoverTask || attempts >= MAX_ATTEMPTS ? { bg_status: "failed" } : {}),
+            ...(isVoiceoverTask ||
+            attempts >= MAX_ATTEMPTS ||
+            (jobStatus !== null && jobStatus !== "retry_wait")
+              ? { bg_status: "failed" }
+              : {}),
           })
           .eq("id", projectId)
           .eq("bg_lock_token", lockToken);

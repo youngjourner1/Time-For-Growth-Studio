@@ -16,6 +16,7 @@ import {
   parseSubtitleCues,
   splitNarrationIntoCaptionChunks,
 } from "../subtitles";
+import { inferAnimationPreset } from "./animation-spec";
 
 export { splitNarrationIntoCaptionChunks, parseSubtitleCues as parseSrt };
 
@@ -104,7 +105,13 @@ export async function buildTimelineFromBundle({
   // Raw scenes from bundle
   const rawScenes = [...bundle.scenes].sort((a, b) => a.scene_number - b.scene_number);
 
-  let timedScenes: { scene_number: number; narration: string; start_seconds: number; end_seconds: number; duration_seconds: number }[];
+  let timedScenes: {
+    scene_number: number;
+    narration: string;
+    start_seconds: number;
+    end_seconds: number;
+    duration_seconds: number;
+  }[];
 
   if (voiceoverDuration && voiceoverDuration > 0) {
     // Ground truth is voiceover duration!
@@ -170,7 +177,10 @@ export async function buildTimelineFromBundle({
 
     if (!matchedImage) {
       // Generate a solid fallback image so FFmpeg always has a valid input
-      const placeholderPath = path.join(assetsDir, `scene-${String(sceneNum).padStart(3, "0")}.png`);
+      const placeholderPath = path.join(
+        assetsDir,
+        `scene-${String(sceneNum).padStart(3, "0")}.png`,
+      );
       try {
         const { execFile } = await import("node:child_process");
         const { promisify } = await import("node:util");
@@ -179,9 +189,12 @@ export async function buildTimelineFromBundle({
         const h = settings.height || 1080;
         await execFileAsync("ffmpeg", [
           "-y",
-          "-f", "lavfi",
-          "-i", `color=c=0x181a24:s=${w}x${h}:d=1`,
-          "-vframes", "1",
+          "-f",
+          "lavfi",
+          "-i",
+          `color=c=0x181a24:s=${w}x${h}:d=1`,
+          "-vframes",
+          "1",
           placeholderPath,
         ]);
         matchedImage = placeholderPath;
@@ -208,7 +221,10 @@ export async function buildTimelineFromBundle({
         c.index === sceneNum,
     );
     const captionText =
-      matchingCaptions.map((c) => c.text).join(" ").trim() || ts.narration;
+      matchingCaptions
+        .map((c) => c.text)
+        .join(" ")
+        .trim() || ts.narration;
     const captionWords = captionText
       ? buildSceneCaptionChunks(
           parsedCaptions,
@@ -222,6 +238,11 @@ export async function buildTimelineFromBundle({
 
     const assetHash = matchedImage ? await getFileHash(matchedImage) : "";
 
+    const motionGraphicText =
+      motionGraphics?.[sceneNum] ??
+      createDefaultMotionGraphicText(
+        rawScene.visual_goal ?? rawScene.character_action ?? rawScene.narration,
+      );
     scenes.push({
       id: rawScene.id || `scene-${sceneNum}`,
       scene_number: sceneNum,
@@ -236,12 +257,31 @@ export async function buildTimelineFromBundle({
       transition_duration_seconds: 0.5,
       caption_text: captionText,
       caption_words: captionWords,
-      motion_graphic_text:
-        motionGraphics?.[sceneNum] ??
-        createDefaultMotionGraphicText(
-          rawScene.visual_goal ?? rawScene.character_action ?? rawScene.narration,
-        ),
+      motion_graphic_text: motionGraphicText,
       asset_hash: assetHash,
+      animation_spec: {
+        engine: motionGraphicText ? "motion_graphics" : "image_motion",
+        preset: inferAnimationPreset(
+          `${rawScene.visual_goal ?? ""} ${rawScene.character_action ?? ""} ${rawScene.camera ?? ""}`,
+        ),
+        duration_seconds: ts.duration_seconds,
+        aspect_ratio: settings.aspect_ratio,
+        assets: [{ role: "scene_image", required: true, rights_status: "unknown" }],
+        text_layers: motionGraphicText
+          ? [
+              {
+                text: motionGraphicText,
+                start_seconds: 0,
+                end_seconds: Math.min(4.5, ts.duration_seconds),
+              },
+            ]
+          : [],
+        camera: { motion: cameraMotion, zoom_factor: 1.15 },
+        narration_timing: { start_seconds: 0, end_seconds: ts.duration_seconds },
+        transition: { type: i === 0 ? "cut" : "crossfade", duration_seconds: 0.5 },
+        fallback_preset: "photo_reveal",
+        qc_rules: ["asset_present", "text_within_safe_area", "fixed_frame_rate", "rights_approved"],
+      },
     });
   }
 

@@ -48,6 +48,7 @@ import {
 import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { VISUAL_STYLE_PRESETS, findVisualStylePreset } from "@/lib/visual-styles";
+import { ChannelStrategyPanel } from "@/components/ChannelStrategyPanel";
 
 export const Route = createFileRoute("/_authenticated/channels")({
   head: () => ({
@@ -776,8 +777,8 @@ function Channels() {
           const channelCharacters = allCharacters.filter((ch) => ch.channel_id === c.id);
           const linkedYt = ytConnections.find((yt) => yt.linkedStudioChannelId === c.id) ?? null;
           return (
+            <div key={c.id} className="space-y-2">
             <ChannelCard
-              key={c.id}
               channel={c}
               characters={channelCharacters}
               linkedYoutube={linkedYt}
@@ -822,6 +823,8 @@ function Channels() {
                 void qc.invalidateQueries({ queryKey: ["workspace"] });
               }}
             />
+            <ChannelStrategyPanel channelId={c.id} />
+            </div>
           );
         })}
       </div>

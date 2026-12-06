@@ -5,6 +5,13 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 import { callJson, strArray } from "./ai.server";
 import { findVisualStylePreset } from "./visual-styles";
+import { syncStableClaims } from "./claims/stable-claims";
+import { getNichePack } from "./research/niche-packs";
+import { isResearchStale } from "./research/research-core";
+import {
+  getConfiguredShortCount,
+  hasBlockingEditorialFinding,
+} from "./growth/quality-policy";
 
 const ProjectInput = z.object({ projectId: z.string().uuid() });
 const WORDS_PER_SECOND = 2.4;
@@ -20,6 +27,7 @@ export async function loadContext(
   channel: any;
   character: any;
   dna: any;
+  strategy: any;
 }> {
   const { data: project, error: projectError } = await supabase
     .from("projects")
@@ -39,10 +47,27 @@ export async function loadContext(
   const safeCharacter = character && character.channel_id && character.channel_id !== project.channel_id
     ? null
     : character;
-  return { project, channel, character: safeCharacter, dna: (channel?.dna ?? {}) as any };
+  const { data: strategy, error: strategyError } = project.channel_id
+    ? await supabase
+        .from("channel_strategy_profiles")
+        .select("profile")
+        .eq("channel_id", project.channel_id)
+        .order("version", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    : { data: null, error: null };
+  if (strategyError) throw new Error(`Could not load the channel strategy profile: ${strategyError.message}`);
+  return {
+    project,
+    channel,
+    character: safeCharacter,
+    dna: (channel?.dna ?? {}) as any,
+    strategy: strategy?.profile ?? {},
+  };
 }
 
 function formatDnaList(val: unknown): string {
+  if (typeof val === "string") return val.trim();
   if (!Array.isArray(val)) return "";
   return val
     .map((item) => {
@@ -72,20 +97,31 @@ export function formatRepairInstructions(value: unknown): string {
 
 export function brand(ctx: Ctx) {
   const d = ctx.dna;
-  const pillars = formatDnaList(d.content_pillars);
-  const tones = formatDnaList(d.tone);
+  const strategy = ctx.strategy;
+  const pillars = formatDnaList(strategy.contentPillars ?? d.content_pillars);
+  const tones = formatDnaList(strategy.tone ?? d.tone);
   const hooks = formatDnaList(Array.isArray(d.hook_formulas) ? d.hook_formulas.slice(0, 4) : []);
   const rules = formatDnaList(d.content_rules);
-  const banned = formatDnaList(d.banned_topics);
+  const banned = formatDnaList(strategy.prohibitedTopics ?? d.banned_topics);
   return [
     `You are part of an AI production team for the YouTube channel "${ctx.channel?.name ?? "this channel"}".`,
-    `Niche: ${ctx.channel?.niche ?? "self-improvement"}. Audience: ${d.target_audience ?? "teenagers and young adults"}.`,
+    `Niche: ${ctx.channel?.niche ?? "the configured niche"}. Audience: ${strategy.audience ?? d.target_audience ?? "the channel's configured audience"}.`,
     pillars ? `Content pillars: ${pillars}.` : "",
     tones ? `Tone: ${tones}.` : "",
-    d.storytelling_style ? `Storytelling style: ${d.storytelling_style}.` : "",
+    strategy.storytellingStyle || d.storytelling_style
+      ? `Storytelling style: ${strategy.storytellingStyle ?? d.storytelling_style}.`
+      : "",
     d.title_style ? `Title style: ${d.title_style}.` : "",
     hooks ? `Channel hook formulas: ${hooks}.` : "",
     rules ? `Rules: ${rules}.` : "",
+    strategy.preferredFormats?.length
+      ? `Preferred formats: ${formatDnaList(strategy.preferredFormats)}.`
+      : "",
+    strategy.thumbnailRules ? `Thumbnail rules: ${strategy.thumbnailRules}.` : "",
+    strategy.publishingCadence ? `Publishing cadence goal: ${strategy.publishingCadence}.` : "",
+    strategy.monetizationRiskSettings?.riskTolerance === "low"
+      ? "Use a conservative advertiser-suitability posture for sensitive topics."
+      : "",
     banned ? `Never include: ${banned}.` : "",
     "Write completely original material. Never copy another creator's script, title, thumbnail or wording. Never invent statistics or pretend something is scientifically proven. No clichés, no filler, no keyword stuffing.",
     "Aim for advertiser-conscious, broadly accessible content: avoid gratuitous graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, and profanity. Treat sensitive subjects with factual care and a useful, non-graphic context. Do not promise monetization or make misleading packaging. Give viewers a clear, satisfying takeaway and original value rather than repetitive or mass-produced filler.",
@@ -101,6 +137,7 @@ export function visualBrand(ctx: Ctx) {
   const preset = findVisualStylePreset(ctx.dna?.recommended_style_preset);
   const resolvedVisualStyle =
     ctx.project.visual_style ||
+    ctx.strategy.visualIdentity ||
     ctx.dna.visual_style ||
     preset?.promptGuide ||
     "minimalist 2D hand-drawn storytelling illustration, clean black outlines, off-white backgrounds, cinematic composition";
@@ -316,6 +353,7 @@ Do this: understand the topic, name the exact audience and the single sharpest p
     .from("research")
     .select("id")
     .eq("project_id", ctx.project.id)
+    .is("provider", null)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -381,6 +419,113 @@ export const runFoundation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(({ context, data }) => runFoundationCore({ context: context as unknown as CoreCtx, data }));
 
+async function loadApprovedResearchClaims(
+  context: CoreCtx,
+  projectId: string,
+  expectedNichePackId: string,
+): Promise<string> {
+  const { data: researchPackage, error: researchError } = await context.supabase
+    .from("research")
+    .select("niche_pack_id,review_status,source_ids,claim_ids,research_settings")
+    .eq("project_id", projectId)
+    .not("provider", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (researchError) throw new Error(`Could not load approved research: ${researchError.message}`);
+  if (!researchPackage || researchPackage.review_status !== "approved") {
+    throw new Error("Approve a source-backed research package before generating script sections.");
+  }
+  if (researchPackage.niche_pack_id !== expectedNichePackId) {
+    throw new Error("The project niche changed. Collect and approve research for the selected niche.");
+  }
+  const pack = getNichePack(researchPackage.niche_pack_id);
+  const sourceIds = researchPackage.source_ids ?? [];
+  const claimIds = researchPackage.claim_ids ?? [];
+  if (!sourceIds.length || !claimIds.length) {
+    throw new Error("The approved research package is missing sources or claims.");
+  }
+  const [sourcesResult, claimsResult, evidenceResult] = await Promise.all([
+    context.supabase
+      .from("research_sources")
+      .select("id,title,publisher,source_url,citation_text,retrieved_at")
+      .eq("project_id", projectId)
+      .in("id", sourceIds),
+    context.supabase
+      .from("claims")
+      .select("id,claim_text,status")
+      .eq("project_id", projectId)
+      .in("id", claimIds),
+    context.supabase
+      .from("claim_evidence")
+      .select("claim_id,source_id,quotation,location,support_position,reviewer_decision")
+      .eq("project_id", projectId)
+      .in("claim_id", claimIds)
+      .eq("reviewer_decision", "accepted"),
+  ]);
+  if (sourcesResult.error) {
+    throw new Error(`Could not load approved research sources: ${sourcesResult.error.message}`);
+  }
+  if (claimsResult.error) {
+    throw new Error(`Could not load approved research claims: ${claimsResult.error.message}`);
+  }
+  if (evidenceResult.error) {
+    throw new Error(`Could not load approved claim evidence: ${evidenceResult.error.message}`);
+  }
+  const approvedClaims = claimsResult.data ?? [];
+  const approvedSources = sourcesResult.data ?? [];
+  const acceptedEvidence = evidenceResult.data ?? [];
+  if (
+    approvedClaims.length !== claimIds.length ||
+    approvedClaims.some((claim) => claim.status !== "verified") ||
+    approvedSources.length !== sourceIds.length
+  ) {
+    throw new Error("Research approval is no longer valid. Review the current claims and sources.");
+  }
+  const savedResearchSettings = researchPackage.research_settings;
+  const freshnessWindowDays =
+    savedResearchSettings !== null &&
+    typeof savedResearchSettings === "object" &&
+    !Array.isArray(savedResearchSettings) &&
+    typeof savedResearchSettings["freshnessWindowDays"] === "number"
+      ? savedResearchSettings["freshnessWindowDays"]
+      : pack.freshnessWindowDays;
+  if (
+    approvedSources.some((source) =>
+      isResearchStale(source.retrieved_at, { freshnessWindowDays }),
+    )
+  ) {
+    throw new Error("Research sources are stale for this niche. Refresh and re-approve the research package.");
+  }
+
+  const sourcesById = new Map(approvedSources.map((source) => [source.id, source]));
+  const evidenceByClaimId = new Map<string, typeof acceptedEvidence>();
+  for (const evidence of acceptedEvidence) {
+    const current = evidenceByClaimId.get(evidence.claim_id) ?? [];
+    current.push(evidence);
+    evidenceByClaimId.set(evidence.claim_id, current);
+  }
+  const groundedClaims = approvedClaims.map((claim) => {
+    const evidence = evidenceByClaimId.get(claim.id)?.filter(
+      (item) =>
+        item.support_position === "supports" &&
+        item.source_id &&
+        sourcesById.has(item.source_id),
+    ) ?? [];
+    if (!evidence.length) {
+      throw new Error("Every approved claim must have accepted supporting evidence and a source.");
+    }
+    return [
+      `- ${claim.claim_text}`,
+      ...evidence.map((item) => {
+        const source = sourcesById.get(item.source_id!)!;
+        return `  Evidence: "${item.quotation ?? ""}" (${item.location ?? "location not specified"}); source: ${source.citation_text ?? source.title ?? source.source_url ?? source.id}.`;
+      }),
+    ].join("\n");
+  });
+  return groundedClaims.join("\n");
+}
+
 /* ------------------------- STEP 2: script writing ----------------------- */
 
 export async function runScriptSectionCore({ context, data }: { context: CoreCtx; data: any }) {
@@ -398,6 +543,11 @@ export async function runScriptSectionCore({ context, data }: { context: CoreCtx
   const outline = (script.outline ?? []) as { heading: string; purpose: string; beats: string[] }[];
   const section = outline[data.index];
   if (!section) throw new Error("That script section does not exist.");
+  const groundedClaims = await loadApprovedResearchClaims(
+    context,
+    data.projectId,
+    ctx.project.niche_pack_id,
+  );
 
   const { data: projectState, error: stateError } = await context.supabase
     .from("projects")
@@ -411,25 +561,16 @@ export async function runScriptSectionCore({ context, data }: { context: CoreCtx
   let sectionText = sectionParts[String(data.index)];
 
   if (!sectionText) {
-    const { data: research, error: researchError } = await context.supabase
-      .from("research")
-      .select("*")
-      .eq("project_id", data.projectId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    if (researchError) throw new Error(`Could not load research: ${researchError.message}`);
-
     const totalWords = Math.round(ctx.project.duration_minutes * 60 * WORDS_PER_SECOND);
     const target = Math.round(totalWords / outline.length);
     const previousTail = (script.body ?? "").split(/\s+/).slice(-90).join(" ");
     const out = await callJson<{ text: string }>({
       userId: context.userId,
       supabase: context.supabase,
-      instructions: `${brand(ctx)} You write spoken narration only: no headings, no stage directions, no speaker labels, no markdown.`,
-      input: `Video title: "${ctx.project.title}". Angle: ${research?.angle ?? ""}. Audience problem: ${
-        research?.audience_problem ?? ""
-      }. Grounded points you may use: ${((research?.findings ?? []) as string[]).join(" | ")}.
+      instructions: `${brand(ctx)} You write spoken narration only: no headings, no stage directions, no speaker labels, no markdown. Use only the approved claims and evidence supplied below for factual statements. Do not add factual details that are not supported by this evidence.`,
+      input: `Video title: "${ctx.project.title}". Approved, source-backed claims:
+${groundedClaims}
+
 Write section ${data.index + 1} of ${outline.length}: "${section.heading}" (purpose: ${section.purpose}; beats: ${section.beats.join(
         " / ",
       )}). About ${target} words. ${
@@ -569,6 +710,7 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
   // Apply the source-verification rules to cached outputs too, so old checkpoints cannot
   // accidentally retain optimistic VERIFIED labels after a deployment update.
   claims = (claims ?? []).map(normalizeClaim);
+  await syncStableClaims(context.supabase as any, data.projectId, claims);
   const { error: deleteError } = await context.supabase
     .from("fact_checks")
     .delete()
@@ -1000,18 +1142,20 @@ export async function runShortsCore({ context, data }: { context: CoreCtx; data:
   }
   const script = scriptResult.data?.body;
   if (!script?.trim()) throw new Error("Write the long-form script before generating short-form videos.");
+  const shortCount = getConfiguredShortCount(ctx.strategy.shortsPerMission);
 
   const cached = data.force
     ? null
     : await loadCheckpoint(context.supabase, data.projectId, "shorts", "latest");
   let output = cached?.output as { shorts: ShortVideoPackage[] } | undefined;
   let usedProvider: { name: string; model: string } | undefined;
+  if (output?.shorts?.length !== shortCount) output = undefined;
   if (!output?.shorts?.length) {
     output = await callJson<{ shorts: ShortVideoPackage[] }>({
       userId: context.userId,
       supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are a short-form video producer. Create original vertical-video spin-offs from the user's long-form script. Do not simply cut off the long script. Each short must make sense alone, deliver one complete useful/emotional idea, and use a strong first-second hook. The recurring character must retain the canonical appearance described in the visual DNA. Prompts are for external image/video tools; do not generate images or audio.${formatRepairInstructions(data.repairInstructions)}`,
-      input: `Create EXACTLY 3 distinct short-form videos derived from this long-form video.
+      input: `Create EXACTLY ${shortCount} distinct short-form videos derived from this long-form video.
 Long-form topic: ${ctx.project.topic}
 Long-form angle: ${researchResult.data?.angle ?? ""}
 Target audience: ${researchResult.data?.audience ?? ""}
@@ -1023,14 +1167,14 @@ ${script.slice(0, 22000)}
 Requirements for each short:
 - Vertical 9:16, target 35-55 seconds, with a complete beginning, middle, payoff and natural CTA.
 - Hook must fire in the first 2 seconds using YouTube retention hook formulas (The Statistic, The Mistake, The Paradox, or Someone Else's Result). Never waste the first second on greeting, channel intros, or filler.
-- Distinct angle from the other two shorts: for example, a surprising insight, a practical action, and an emotional/contrarian angle. Do not repeat the same idea or hook.
+- Give each short a distinct angle from the others: for example, a surprising insight, a practical action, and an emotional/contrarian angle when the configured count allows. Do not repeat the same idea or hook.
 - Script is voiceover-ready, natural, no scene labels embedded in narration, and approximately 80-135 spoken words.
 - Produce 4-7 scenes. Each scene narration must exactly match a contiguous part of that short's script, and all scene narration together must cover the full short script without omissions.
 - Every image prompt must be a complete, standalone prompt usable in Google Flow. Include canonical JAY design, pose/action, expression, environment, composition, camera framing, lighting, muted colours, clean black outlines, and 9:16 vertical framing. Keep JAY's identity stable; vary only pose, expression, setting and props.
 - Include a negative prompt and a camera-motion/animation instruction for every scene. Do not include readable text in generated visuals.
 - Titles should be short and honest. Hashtags should be relevant and start with #. Description should be suitable for a YouTube Short.
 - Do not invent facts, statistics, studies, or quotations. Avoid unsupported factual certainty.
-- Return exactly 3 short objects.
+- Return exactly ${shortCount} short objects.
 `,
       schemaName: "short_form_video_packages",
       schema: {
@@ -1040,8 +1184,8 @@ Requirements for each short:
         properties: {
           shorts: {
             type: "array",
-            minItems: 3,
-            maxItems: 3,
+            minItems: shortCount,
+            maxItems: shortCount,
             items: {
               type: "object",
               additionalProperties: false,
@@ -1080,7 +1224,9 @@ Requirements for each short:
     });
 
     // Deterministic post-validation catches malformed short packages before saving.
-    if (output.shorts.length !== 3) throw new Error("The AI did not return exactly three short videos.");
+    if (output.shorts.length !== shortCount) {
+      throw new Error(`The AI did not return exactly ${shortCount} short videos.`);
+    }
     output.shorts.forEach((short, index) => {
       if (!short.script.trim() || short.scenes.length < 4) {
         throw new Error(`Short ${index + 1} is incomplete. Retry this stage to repair it.`);
@@ -1159,7 +1305,14 @@ export const buildCaptions = createServerFn({ method: "POST" })
 
 export async function runQualityControlCore({ context, data }: { context: CoreCtx; data: any }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
-  const [scriptResult, scenesResult, metadataResult, factsResult, captionsResult] = await Promise.all([
+  const [
+    scriptResult,
+    scenesResult,
+    metadataResult,
+    factsResult,
+    captionsResult,
+    thumbnailResult,
+  ] = await Promise.all([
     context.supabase
       .from("scripts")
       .select("body")
@@ -1171,8 +1324,23 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
     context.supabase.from("metadata").select("*").eq("project_id", data.projectId).maybeSingle(),
     context.supabase.from("fact_checks").select("*").eq("project_id", data.projectId),
     context.supabase.from("captions").select("id,srt").eq("project_id", data.projectId).maybeSingle(),
+    context.supabase
+      .from("thumbnails")
+      .select("concept,curiosity_angle,emotional_angle,prompt,suggested_text")
+      .eq("project_id", data.projectId)
+      .eq("status", "COMPLETED")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ]);
-  if (scriptResult.error || scenesResult.error || metadataResult.error || factsResult.error || captionsResult.error) {
+  if (
+    scriptResult.error ||
+    scenesResult.error ||
+    metadataResult.error ||
+    factsResult.error ||
+    captionsResult.error ||
+    thumbnailResult.error
+  ) {
     throw new Error("Could not load all inputs required for quality control. Check database access and retry.");
   }
   const script = scriptResult.data;
@@ -1180,6 +1348,7 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
   const meta = metadataResult.data;
   const facts = factsResult.data;
   const captions = captionsResult.data;
+  const thumbnail = thumbnailResult.data;
 
   const sample = (scenes ?? [])
     .slice(0, 40)
@@ -1198,12 +1367,15 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
       userId: context.userId,
       supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are the final quality controller. Be honest and specific. This app has no live source retrieval, so do not claim that factual claims have been independently verified.`,
-      input: `Check this project and report. Areas to judge: topic relevance, script quality, factual claims, originality, audience fit, character consistency across prompts, visual DNA, scene/narration match, camera variety, emotional variety, unwanted text or watermarks in prompts, title relevance, description accuracy, tag relevance, hashtag relevance, chapter accuracy, pinned comment relevance, and completeness of all three short-form packages.
-Review whether the content is satisfying and useful (clear promise, coherent development, meaningful payoff, natural ending, no filler), original and transformative rather than repetitive, and reasonably advertiser-conscious. Assess context, not isolated keywords: flag potentially unsuitable graphic violence, explicit sexual content, hateful slurs, dangerous acts framed as challenges, drug glorification, profanity, or exploitative treatment of sensitive events. Flag misleading titles/descriptions and unsupported factual certainty. This is an editorial preflight, not a YouTube policy decision or monetization guarantee.
-Set overall status to READY_TO_RENDER or NEEDS_ATTENTION. For each finding use verdict PASS, WARN or FAIL and a short, specific, actionable note. Treat any claim flagged UNSUPPORTED or SOURCE_NEEDED as a blocker. Treat NEEDS_REVIEW as a warning, not as verified fact. Do not silently downgrade any warning or failure to PASS.
+      input: `Check this project and report. Areas to judge: research completeness, topic relevance, script quality, factual claims, originality, audience fit, narrative quality, visual variety, title and thumbnail promise, retention-aware pacing, character consistency across prompts, visual DNA, scene/narration match, unwanted text or watermarks in prompts, description accuracy, tag relevance, hashtag relevance, chapter accuracy, and completeness of the configured short-form packages.
+Review whether the content is satisfying and useful (clear promise, coherent development, meaningful payoff, natural ending, no filler), original and transformative rather than repetitive or mass-produced, and reasonably advertiser-conscious. Assess reused-content risk and whether there is substantive original commentary or educational value. Assess context, not isolated keywords: flag potentially unsuitable graphic violence, explicit sexual content, hateful slurs, dangerous acts framed as challenges, drug glorification, profanity, or exploitative treatment of sensitive events. Flag misleading metadata, unsupported factual certainty, copyright/provenance gaps, and realistic AI-generated or altered content that may need disclosure. This is an editorial preflight, not a YouTube policy decision or monetization guarantee.
+Use FAIL only for a material blocker that must be resolved before render or publish. WARN is advisory and must not block by itself. Set overall status to NEEDS_ATTENTION only when at least one finding is FAIL; otherwise use READY_TO_RENDER. For each finding use verdict PASS, WARN or FAIL and a short, specific, actionable note. Treat any claim flagged UNSUPPORTED or SOURCE_NEEDED as a blocker. Treat NEEDS_REVIEW as a warning, not as verified fact. Do not silently downgrade any warning or failure to PASS.
 
 TITLE: ${meta?.selected_title ?? ctx.project.title}
 DESCRIPTION: ${(meta?.description ?? "").slice(0, 2000)}
+THUMBNAIL CONCEPT: ${thumbnail?.concept ?? ""}
+THUMBNAIL CURIOSITY / EMOTIONAL ANGLE: ${[thumbnail?.curiosity_angle, thumbnail?.emotional_angle].filter(Boolean).join(" | ")}
+THUMBNAIL TEXT OPTIONS: ${JSON.stringify(thumbnail?.suggested_text ?? [])}
 TAGS: ${((meta?.tags ?? []) as string[]).join(", ")}
 HASHTAGS: ${((meta?.hashtags ?? []) as string[]).join(" ")}
 FACT CHECK FLAGS: ${(facts ?? [])
@@ -1248,8 +1420,7 @@ ${(script?.body ?? "").slice(0, 6000)}`,
 
   // Deterministic checks override optimistic model judgement. These run without extra API calls.
   const findings: Finding[] = [...(out.findings ?? [])];
-  let forceAttention =
-    out.status !== "READY_TO_RENDER" && out.status !== "READY_FOR_CAPCUT";
+  let forceAttention = hasBlockingEditorialFinding(out.findings ?? []);
   const addFailure = (area: string, note: string) => {
     findings.push({ area, verdict: "FAIL", note });
     forceAttention = true;
@@ -1260,11 +1431,22 @@ ${(script?.body ?? "").slice(0, 6000)}`,
     }
   };
 
+  if (out.status === "NEEDS_ATTENTION" && !forceAttention) {
+    addWarning(
+      "Editorial review",
+      "The review requested attention but identified no blocking finding; review the advisory notes.",
+    );
+  }
+
   if (!script?.body?.trim()) addFailure("Script completeness", "The script is empty.");
   if (!scenes?.length) addFailure("Storyboard completeness", "No storyboard scenes were saved.");
   const shortPackages = (((ctx.project.pipeline ?? {}) as any).shorts?.shorts ?? []) as any[];
-  if (shortPackages.length !== 3) {
-    addFailure("Short-form production", "Exactly three short-form packages must be saved for each long-form project.");
+  const expectedShortCount = getConfiguredShortCount(ctx.strategy.shortsPerMission);
+  if (shortPackages.length !== expectedShortCount) {
+    addFailure(
+      "Short-form production",
+      `Exactly ${expectedShortCount} short-form package(s) must be saved for this channel.`,
+    );
   } else {
     shortPackages.forEach((short, index) => {
       if (!short?.script?.trim() || !Array.isArray(short.scenes) || short.scenes.length < 4 || !short.title?.trim()) {
@@ -1274,6 +1456,12 @@ ${(script?.body ?? "").slice(0, 6000)}`,
   }
   if (!meta?.description?.trim() || !meta?.selected_title?.trim()) {
     addFailure("YouTube metadata", "A selected title and description are required.");
+  }
+  if (!thumbnail) {
+    addWarning(
+      "Thumbnail promise",
+      "No completed thumbnail concept is available to compare with the selected title; review promise accuracy before publishing.",
+    );
   }
   if (!captions?.srt?.trim()) addFailure("Captions", "The SRT caption file is missing or empty.");
   if ((scenes ?? []).some((scene) => !String(scene.image_prompt ?? "").trim())) {
@@ -1307,8 +1495,6 @@ ${(script?.body ?? "").slice(0, 6000)}`,
       `${reviewClaims.length} factual claim(s) still need independent source verification; they are not marked as verified.`,
     );
   }
-  if (findings.some((finding) => finding.verdict !== "PASS")) forceAttention = true;
-
   const result: QCOutput = {
     status: forceAttention ? "NEEDS_ATTENTION" : "READY_TO_RENDER",
     findings,
@@ -1335,6 +1521,19 @@ ${(script?.body ?? "").slice(0, 6000)}`,
         findings: result.findings,
       });
   if (qcWrite.error) throw new Error(`Could not save the quality report: ${qcWrite.error.message}`);
+
+  const { error: policyReviewError } = await context.supabase
+    .from("content_policy_reviews")
+    .insert({
+      project_id: data.projectId,
+      user_id: context.userId,
+      review_kind: "pre_publish",
+      outcome: result.status === "NEEDS_ATTENTION" ? "needs_attention" : "ready",
+      findings: result.findings,
+    });
+  if (policyReviewError) {
+    throw new Error(`Could not save the content policy review history: ${policyReviewError.message}`);
+  }
 
   await markStage(context.supabase, ctx.project, "qc", result.status, context.lockToken);
   let projectUpdate = context.supabase

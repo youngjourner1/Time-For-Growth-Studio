@@ -1,9 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import { getDefaultExportBaseDir, getJobState } from "@/lib/rendering/worker";
+import { getBlockingPublishIssues, getProjectPublishBlockers } from "@/lib/publishing/gates";
+import {
+  getRenderRightsManifestHash,
+  registerAssetBuffer,
+  sha256Canonical,
+} from "@/lib/publishing/phase1.server";
+import { redactSensitiveText } from "@/lib/security/redaction";
 
 const PublishRenderBody = z.object({
   projectId: z.string().uuid(),
@@ -15,10 +24,19 @@ const PublishRenderBody = z.object({
   publishAt: z.string().datetime().optional(),
   youtubeChannelId: z.string().min(1).max(64).optional(),
   attachThumbnail: z.boolean().default(true),
+  containsSyntheticMedia: z.boolean(),
 });
 
 function jsonError(message: string, status: number) {
   return Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+async function hashFile(filePath: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
 }
 
 export const Route = createFileRoute("/api/youtube/publish-render")({
@@ -45,6 +63,10 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
         if (userError || typeof userId !== "string") {
           return jsonError("Session is invalid or expired. Please sign in again.", 401);
         }
+        const userClient = createClient<Database>(supabaseUrl, publishableKey, {
+          global: { headers: { Authorization: `Bearer ${token}` } },
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
 
         let body: z.infer<typeof PublishRenderBody>;
         try {
@@ -57,7 +79,7 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
         }
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const admin = supabaseAdmin as any;
+        const admin = supabaseAdmin;
 
         const { data: project, error: projectError } = await admin
           .from("projects")
@@ -75,18 +97,34 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
         if (job.status !== "completed" || !job.outputVideoPath) {
           return jsonError("Render job must finish before publishing to YouTube.", 400);
         }
+        const { data: manifest, error: manifestError } = await admin
+          .from("render_manifests")
+          .select("id,status,output_hash,technical_qc_status")
+          .eq("project_id", body.projectId)
+          .eq("job_id", body.jobId)
+          .maybeSingle();
+        if (manifestError || !manifest || manifest.id !== job.renderManifestId) {
+          return jsonError(
+            `Render manifest is missing or unavailable. Apply migrations 0007 and 0008 before publishing${manifestError?.message ? `: ${manifestError.message}` : "."}`,
+            503,
+          );
+        }
 
         const baseDir = path.resolve(getDefaultExportBaseDir());
         const resolvedVideoPath = path.resolve(job.outputVideoPath);
         if (!resolvedVideoPath.startsWith(baseDir + path.sep)) {
           return jsonError("Rendered video path is outside the export workspace.", 400);
         }
+        const outputHash = await hashFile(resolvedVideoPath);
+        if (manifest.status !== "completed" || manifest.output_hash !== outputHash) {
+          return jsonError("Rendered output does not match its completed manifest.", 409);
+        }
 
         let thumbnailBytes:
-          | { bytes: Uint8Array; contentType: "image/png" | "image/jpeg" }
-          | undefined;
+          { bytes: Uint8Array; contentType: "image/png" | "image/jpeg" } | undefined;
+        let thumbnailAssetId: string | null = null;
         if (body.attachThumbnail) {
-          const { data: latestThumb } = await admin
+          const { data: latestThumb, error: thumbnailError } = await admin
             .from("thumbnails")
             .select("image_url")
             .eq("project_id", body.projectId)
@@ -94,13 +132,34 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
             .order("created_at", { ascending: false })
             .limit(1)
             .maybeSingle();
+          if (thumbnailError) {
+            return jsonError(
+              `Could not load the selected thumbnail: ${thumbnailError.message}`,
+              500,
+            );
+          }
           const ref = typeof latestThumb?.image_url === "string" ? latestThumb.image_url : "";
           const prefix = "storage://generated-assets/";
           if (ref.startsWith(prefix)) {
             const objectPath = ref.slice(prefix.length);
-            const { data: fileBlob } = await admin.storage
+            if (
+              !objectPath.startsWith(`${userId}/${body.projectId}/`) ||
+              objectPath.includes("..")
+            ) {
+              return jsonError(
+                "Selected thumbnail is outside this project’s private storage.",
+                403,
+              );
+            }
+            const { data: fileBlob, error: thumbnailDownloadError } = await admin.storage
               .from("generated-assets")
               .download(objectPath);
+            if (thumbnailDownloadError || !fileBlob) {
+              return jsonError(
+                `Could not load the selected thumbnail: ${thumbnailDownloadError?.message ?? "Storage returned no file."}`,
+                500,
+              );
+            }
             if (fileBlob) {
               const bytes = new Uint8Array(await fileBlob.arrayBuffer());
               if (bytes.byteLength > 0 && bytes.byteLength <= 2 * 1024 * 1024) {
@@ -112,43 +171,250 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
                     bytes,
                     contentType: isJpeg ? "image/jpeg" : "image/png",
                   };
+                  try {
+                    const registeredThumbnail = await registerAssetBuffer({
+                      supabase: admin,
+                      userId,
+                      projectId: body.projectId,
+                      bytes,
+                      assetType: "thumbnail",
+                      role: "publish_thumbnail",
+                      origin: "generated_project_thumbnail",
+                      fileName: `thumbnail.${isJpeg ? "jpg" : "png"}`,
+                    });
+                    thumbnailAssetId = registeredThumbnail.assetId;
+                  } catch (error) {
+                    return jsonError(
+                      error instanceof Error ? error.message : "Could not register the thumbnail.",
+                      503,
+                    );
+                  }
                 }
               }
             }
           }
         }
 
+        let targetYoutubeChannelId = body.youtubeChannelId;
         try {
-          const { getYoutubeConnectionStatus, publishLocalVideoToYoutube } = await import(
-            "@/lib/youtube.server"
-          );
-          let targetYoutubeChannelId = body.youtubeChannelId;
+          const { getYoutubeConnectionStatus } = await import("@/lib/youtube.server");
+          const ytStatus = await getYoutubeConnectionStatus(userId);
           if (!targetYoutubeChannelId && project.channel_id) {
-            const ytStatus = await getYoutubeConnectionStatus(userId);
-            const linked = ytStatus.connections.find(
-              (c) => c.linkedStudioChannelId === project.channel_id,
-            );
-            if (linked) targetYoutubeChannelId = linked.channelId;
+            targetYoutubeChannelId = ytStatus.connections.find(
+              (connection) => connection.linkedStudioChannelId === project.channel_id,
+            )?.channelId;
           }
+          targetYoutubeChannelId ??=
+            ytStatus.connections.find((connection) => connection.isActive)?.channelId ??
+            ytStatus.connections[0]?.channelId;
+        } catch (error) {
+          return jsonError(
+            error instanceof Error
+              ? error.message
+              : "Could not verify the connected YouTube channel.",
+            401,
+          );
+        }
+        if (!targetYoutubeChannelId) {
+          return jsonError("Connect a YouTube channel before publishing.", 400);
+        }
 
+        let blockers;
+        let rightsManifestHash: string;
+        const metadataAssetIds = thumbnailAssetId ? [thumbnailAssetId] : [];
+        try {
+          blockers = await getProjectPublishBlockers(
+            userClient,
+            body.projectId,
+            manifest.id,
+            metadataAssetIds,
+          );
+          rightsManifestHash = await getRenderRightsManifestHash(
+            admin,
+            manifest.id,
+            metadataAssetIds,
+          );
+        } catch (error) {
+          return jsonError(
+            error instanceof Error ? error.message : "Publish safety gate is unavailable.",
+            503,
+          );
+        }
+        const blockingIssues = getBlockingPublishIssues(blockers);
+        if (blockingIssues.length > 0) {
+          return Response.json(
+            {
+              error:
+                "Publishing is blocked until every evidence, rights, render, and quality issue is resolved.",
+              blockers: blockingIssues,
+            },
+            { status: 409, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+
+        const metadataManifest = {
+          title: body.title,
+          description: body.description,
+          tags: body.tags,
+          privacyStatus: body.privacyStatus,
+          publishAt: body.publishAt ?? null,
+          containsSyntheticMedia: body.containsSyntheticMedia,
+          channelId: targetYoutubeChannelId,
+          metadataAssetIds,
+        };
+        const metadataHash = sha256Canonical(metadataManifest);
+        const idempotencyKey = sha256Canonical({
+          projectId: body.projectId,
+          renderManifestId: manifest.id,
+          platform: "youtube",
+          channelId: targetYoutubeChannelId,
+          metadataHash,
+          rightsManifestHash,
+        });
+        const { data: existingAttempt, error: existingAttemptError } = await admin
+          .from("publish_attempts")
+          .select("id,status,platform_operation_id,error_message")
+          .eq("idempotency_key", idempotencyKey)
+          .maybeSingle();
+        if (existingAttemptError) {
+          return jsonError(
+            `Publish idempotency storage is unavailable. Apply migration 0008: ${existingAttemptError.message}`,
+            503,
+          );
+        }
+        if (existingAttempt) {
+          if (existingAttempt.status === "succeeded" && existingAttempt.platform_operation_id) {
+            return Response.json(
+              {
+                ok: true,
+                video: { id: existingAttempt.platform_operation_id },
+                youtubeChannelId: targetYoutubeChannelId,
+                idempotent: true,
+              },
+              { headers: { "Cache-Control": "no-store" } },
+            );
+          }
+          return jsonError(
+            `This publish request already has status "${existingAttempt.status}". Check YouTube before retrying${existingAttempt.error_message ? `: ${existingAttempt.error_message}` : "."}`,
+            409,
+          );
+        }
+
+        const { data: attempt, error: attemptError } = await admin
+          .from("publish_attempts")
+          .insert({
+            project_id: body.projectId,
+            render_manifest_id: manifest.id,
+            idempotency_key: idempotencyKey,
+            platform: "youtube",
+            channel_id: targetYoutubeChannelId,
+            metadata_hash: metadataHash,
+            metadata_manifest: metadataManifest,
+            rights_manifest_hash: rightsManifestHash,
+            metadata_asset_ids: metadataAssetIds,
+            status: "uploading",
+            approved_by: userId,
+            approved_at: new Date().toISOString(),
+          })
+          .select("id")
+          .single();
+        if (attemptError || !attempt) {
+          if (attemptError?.code === "23505") {
+            const racedAttempt = await admin
+              .from("publish_attempts")
+              .select("id,status,platform_operation_id,error_message")
+              .eq("idempotency_key", idempotencyKey)
+              .maybeSingle();
+            if (racedAttempt.error) {
+              return jsonError(
+                `A duplicate publish was detected but its result could not be loaded: ${racedAttempt.error.message}`,
+                503,
+              );
+            }
+            if (
+              racedAttempt.data?.status === "succeeded" &&
+              racedAttempt.data.platform_operation_id
+            ) {
+              return Response.json(
+                {
+                  ok: true,
+                  video: { id: racedAttempt.data.platform_operation_id },
+                  youtubeChannelId: targetYoutubeChannelId,
+                  idempotent: true,
+                },
+                { headers: { "Cache-Control": "no-store" } },
+              );
+            }
+            return jsonError(
+              `This publish request is already being processed or has an unresolved result${racedAttempt.data?.error_message ? `: ${racedAttempt.data.error_message}` : "."}`,
+              409,
+            );
+          }
+          return jsonError(
+            `Could not create an idempotent publish attempt: ${attemptError?.message ?? "No attempt ID returned."}`,
+            503,
+          );
+        }
+
+        try {
+          const { publishLocalVideoToYoutube } = await import("@/lib/youtube.server");
           const result = await publishLocalVideoToYoutube(userId, resolvedVideoPath, {
             title: body.title,
             description: body.description,
             tags: body.tags,
             privacyStatus: body.privacyStatus,
+            containsSyntheticMedia: body.containsSyntheticMedia,
             ...(body.publishAt !== undefined ? { publishAt: body.publishAt } : {}),
-            ...(targetYoutubeChannelId !== undefined
-              ? { youtubeChannelId: targetYoutubeChannelId }
-              : {}),
+            youtubeChannelId: targetYoutubeChannelId,
             ...(thumbnailBytes !== undefined ? { thumbnailBytes } : {}),
           });
-
+          const completedAttempt = await admin
+            .from("publish_attempts")
+            .update({
+              status: "succeeded",
+              platform_operation_id: result.video.id,
+              completed_at: new Date().toISOString(),
+            })
+            .eq("id", attempt.id);
+          if (completedAttempt.error) {
+            console.error(
+              "[youtube-publish] Upload succeeded but attempt state could not be saved.",
+              completedAttempt.error,
+            );
+            return jsonError(
+              "YouTube accepted the upload, but its operation ID could not be recorded. Do not retry until you verify the channel.",
+              502,
+            );
+          }
           return Response.json(
             { ok: true, ...result, youtubeChannelId: targetYoutubeChannelId ?? null },
             { headers: { "Cache-Control": "no-store" } },
           );
         } catch (error) {
-          const message = error instanceof Error ? error.message : "YouTube publish failed.";
+          const message = redactSensitiveText(
+            error instanceof Error ? error.message : "YouTube publish failed.",
+          );
+          const normalizedError = message.toLowerCase();
+          const errorCode = /quotaexceeded|quota exceeded|dailylimit/.test(normalizedError)
+            ? "youtube_quota_exceeded"
+            : /authorization|invalid_grant|reconnect/.test(normalizedError)
+              ? "youtube_oauth_failure"
+              : "youtube_upload_failed";
+          const failedAttempt = await admin
+            .from("publish_attempts")
+            .update({
+              status: "failed",
+              error_code: errorCode,
+              error_message: message.slice(0, 2000),
+              completed_at: new Date().toISOString(),
+            })
+            .eq("id", attempt.id);
+          if (failedAttempt.error) {
+            console.error(
+              "[youtube-publish] Could not record failed publish attempt.",
+              failedAttempt.error,
+            );
+          }
           return jsonError(message, 502);
         }
       },

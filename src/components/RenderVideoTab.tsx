@@ -63,6 +63,7 @@ type RenderJob = {
   currentScene?: number;
   totalScenes?: number;
   outputVideoPath?: string;
+  renderManifestId?: string;
   error?: string;
   createdAt: string;
   finishedAt?: string;
@@ -76,6 +77,12 @@ type RenderJob = {
   };
 };
 
+type PublishReadiness = {
+  available: boolean;
+  blockers: Array<{ category: string; blocker_count: number; details: string }>;
+  error: string | null;
+};
+
 export function RenderVideoTab({
   projectId,
   projectTitle,
@@ -85,6 +92,7 @@ export function RenderVideoTab({
   channelId,
   defaultMetadata,
   hasProjectThumbnail = false,
+  publishReadiness: initialPublishReadiness,
 }: {
   projectId: string;
   projectTitle: string;
@@ -101,6 +109,7 @@ export function RenderVideoTab({
     tags?: string[] | null;
   } | null;
   hasProjectThumbnail?: boolean;
+  publishReadiness?: PublishReadiness;
 }) {
   const queueVoiceover = useServerFn(startBackgroundVoiceover);
   const readBackgroundStatus = useServerFn(getBackgroundStatus);
@@ -191,7 +200,17 @@ export function RenderVideoTab({
   const [pubPrivacy, setPubPrivacy] = useState<"private" | "unlisted" | "public">("private");
   const [pubScheduleAt, setPubScheduleAt] = useState("");
   const [pubAttachThumb, setPubAttachThumb] = useState(hasProjectThumbnail);
+  const [pubSyntheticMedia, setPubSyntheticMedia] = useState<boolean | null>(null);
   const [isPublishingYt, setIsPublishingYt] = useState(false);
+  const [publishReadiness, setPublishReadiness] = useState<PublishReadiness | undefined>(
+    initialPublishReadiness,
+  );
+  useEffect(() => {
+    setPublishReadiness(initialPublishReadiness);
+  }, [initialPublishReadiness]);
+  const publishBlockers = (publishReadiness?.blockers ?? []).filter(
+    (blocker) => blocker.blocker_count > 0,
+  );
   const [ytPublishResult, setYtPublishResult] = useState<{
     videoId: string;
     thumbnailAttached: boolean;
@@ -390,6 +409,19 @@ export function RenderVideoTab({
     }
   };
 
+  const refreshPublishReadiness = async () => {
+    try {
+      const bundle = await loadProjectBundle({ data: { id: projectId } });
+      setPublishReadiness(bundle.publishingGate);
+    } catch (error) {
+      setPublishReadiness({
+        available: false,
+        blockers: [],
+        error: error instanceof Error ? error.message : "Could not load publishing checks.",
+      });
+    }
+  };
+
   const startPolling = (jobId: string) => {
     if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
 
@@ -410,6 +442,7 @@ export function RenderVideoTab({
               pollTimerRef.current = null;
             }
             fetchRecentJobs();
+            if (data.job.status === "completed") void refreshPublishReadiness();
           }
         }
       } catch {
@@ -808,7 +841,10 @@ export function RenderVideoTab({
                       if (!tok) return;
                       const resp = await fetch(
                         `/api/render-video?action=cancel&jobId=${encodeURIComponent(activeJob.id)}`,
-                        { method: "POST", headers: { Authorization: `Bearer ${tok}` } },
+                        {
+                          method: "POST",
+                          headers: { Authorization: `Bearer ${tok}` },
+                        },
                       );
                       const body = await resp.json().catch(() => null);
                       if (body?.job) setActiveJob(body.job);
@@ -893,11 +929,42 @@ export function RenderVideoTab({
                   )}
                 </div>
 
+                {!publishReadiness?.available ? (
+                  <p className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                    Publishing is disabled because the safety gate is unavailable.{" "}
+                    {publishReadiness?.error ?? "Apply migrations 0007 and 0008 and reload."}
+                  </p>
+                ) : publishBlockers.length > 0 ? (
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
+                    <p className="text-xs font-semibold text-amber-300">
+                      Resolve these publish blockers first:
+                    </p>
+                    <ul className="mt-2 grid gap-1 text-xs text-muted-foreground">
+                      {publishBlockers.map((blocker) => (
+                        <li key={blocker.category}>
+                          <span>
+                            {blocker.blocker_count} {blocker.category.replaceAll("_", " ")}{" "}
+                            blocker(s):{" "}
+                          </span>
+                          {blocker.details}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-400">
+                    Current render passes the server-side evidence, rights, and QC checks. Clicking
+                    publish records your approval for this exact manifest and metadata.
+                  </p>
+                )}
+
                 {ytConnections.length > 0 && (
                   <div className="grid gap-3">
                     <div className="grid gap-2 sm:grid-cols-2">
                       <label className="grid gap-1 text-xs">
-                        <span className="text-[11px] text-muted-foreground">Target YouTube channel</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          Target YouTube channel
+                        </span>
                         <select
                           value={pubChannelId || defaultLinkedChannel}
                           onChange={(e) => setPubChannelId(e.target.value)}
@@ -976,6 +1043,29 @@ export function RenderVideoTab({
                       </label>
                     </div>
 
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-[11px] text-muted-foreground">
+                        Does this video contain realistic altered or synthetic media?
+                      </span>
+                      <select
+                        value={pubSyntheticMedia === null ? "" : String(pubSyntheticMedia)}
+                        onChange={(event) =>
+                          setPubSyntheticMedia(
+                            event.target.value === "" ? null : event.target.value === "true",
+                          )
+                        }
+                        className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="">Review and choose Yes or No</option>
+                        <option value="true">Yes — disclose to YouTube</option>
+                        <option value="false">No — disclosure is not applicable</option>
+                      </select>
+                      <span className="text-[11px] text-muted-foreground">
+                        Assess realistic generated or altered depictions before submitting. This
+                        choice is included in the immutable publish metadata.
+                      </span>
+                    </label>
+
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <label className="flex items-center gap-2 text-xs">
                         <input
@@ -992,7 +1082,13 @@ export function RenderVideoTab({
                       </label>
                       <button
                         type="button"
-                        disabled={isPublishingYt || !pubTitle.trim()}
+                        disabled={
+                          isPublishingYt ||
+                          !pubTitle.trim() ||
+                          pubSyntheticMedia === null ||
+                          !publishReadiness?.available ||
+                          publishBlockers.length > 0
+                        }
                         onClick={async () => {
                           setIsPublishingYt(true);
                           setYtPublishError(null);
@@ -1024,8 +1120,11 @@ export function RenderVideoTab({
                                 tags,
                                 privacyStatus: isoSchedule ? "private" : pubPrivacy,
                                 ...(isoSchedule ? { publishAt: isoSchedule } : {}),
-                                ...(selectedChannelId ? { youtubeChannelId: selectedChannelId } : {}),
+                                ...(selectedChannelId
+                                  ? { youtubeChannelId: selectedChannelId }
+                                  : {}),
                                 attachThumbnail: pubAttachThumb,
+                                containsSyntheticMedia: pubSyntheticMedia,
                               }),
                             });
                             const resBody = await resp.json().catch(() => null);
@@ -1060,9 +1159,7 @@ export function RenderVideoTab({
                       </button>
                     </div>
 
-                    {ytPublishError && (
-                      <p className="text-xs text-destructive">{ytPublishError}</p>
-                    )}
+                    {ytPublishError && <p className="text-xs text-destructive">{ytPublishError}</p>}
                     {ytPublishResult && (
                       <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-300">
                         Uploaded to YouTube (ID:{" "}
@@ -1074,8 +1171,7 @@ export function RenderVideoTab({
                         >
                           {ytPublishResult.videoId}
                         </a>
-                        )
-                        {ytPublishResult.thumbnailAttached ? " · Thumbnail attached" : ""}
+                        ){ytPublishResult.thumbnailAttached ? " · Thumbnail attached" : ""}
                         {ytPublishResult.scheduledFor
                           ? ` · Scheduled for ${new Date(ytPublishResult.scheduledFor).toLocaleString()}`
                           : ""}
@@ -1399,8 +1495,8 @@ export function RenderVideoTab({
                 <span>
                   <span className="font-semibold">Kinetic captions (word-pop animation)</span>
                   <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                    Each caption word pops in on cue with the narration for a dynamic, engaging look.
-                    Only visible when Burn Captions is on.
+                    Each caption word pops in on cue with the narration for a dynamic, engaging
+                    look. Only visible when Burn Captions is on.
                   </span>
                 </span>
               </label>
@@ -1414,8 +1510,8 @@ export function RenderVideoTab({
                 <span>
                   <span className="font-semibold">Auto procedural SFX</span>
                   <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                    Synthesizes subtle hook and whoosh sound effects using FFmpeg — no external audio
-                    files needed.
+                    Synthesizes subtle hook and whoosh sound effects using FFmpeg — no external
+                    audio files needed.
                   </span>
                 </span>
               </label>
@@ -1487,11 +1583,7 @@ export function RenderVideoTab({
                   onChange={(e) =>
                     setVisualFinish(
                       e.target.value as
-                        | "standard"
-                        | "minimal_crisp"
-                        | "warm_paper"
-                        | "retro_tv"
-                        | "survival_noir",
+                        "standard" | "minimal_crisp" | "warm_paper" | "retro_tv" | "survival_noir",
                     )
                   }
                   className="rounded-md border border-border bg-background px-2 py-1 text-xs flex-1"
@@ -1500,7 +1592,9 @@ export function RenderVideoTab({
                   <option value="minimal_crisp">Minimal Crisp (sharp, slightly desaturated)</option>
                   <option value="warm_paper">Warm Paper (film-like, golden tones)</option>
                   <option value="retro_tv">Retro TV (scanlines + vignette)</option>
-                  <option value="survival_noir">Survival Noir (high contrast, dark vignette)</option>
+                  <option value="survival_noir">
+                    Survival Noir (high contrast, dark vignette)
+                  </option>
                 </select>
               </div>
             </div>
@@ -1556,8 +1650,8 @@ export function RenderVideoTab({
             <Film className="h-8 w-8 mx-auto text-muted-foreground opacity-50" />
             <p className="text-sm font-semibold">No scenes configured yet</p>
             <p className="text-xs text-muted-foreground max-w-md mx-auto">
-              Upload multiple scene images from your computer or click &ldquo;Add Scene Slot&rdquo; to
-              create scene slots manually.
+              Upload multiple scene images from your computer or click &ldquo;Add Scene Slot&rdquo;
+              to create scene slots manually.
             </p>
             <div className="flex flex-wrap justify-center gap-3 pt-1">
               <label className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer hover:bg-primary/90">

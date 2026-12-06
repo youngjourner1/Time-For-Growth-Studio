@@ -29,6 +29,39 @@ export type QualityReport = {
   generated_at: string;
 };
 
+type ProbeStream = {
+  codec_name?: string;
+  codec_type?: string;
+  r_frame_rate?: string;
+  width?: number;
+  height?: number;
+};
+
+type ProbeOutput = {
+  streams?: ProbeStream[];
+  format?: { duration?: string };
+};
+
+export function parseAudioVolumeStats(stderr: string): {
+  meanVolumeDb: number | null;
+  maxVolumeDb: number | null;
+} {
+  const parse = (label: string) => {
+    const match = new RegExp(
+      `${label}_volume:\\s*(-?inf|-?(?:\\d+(?:\\.\\d*)?|\\.\\d+))\\s*dB`,
+      "i",
+    ).exec(stderr);
+    if (!match?.[1]) return null;
+    if (match[1].toLowerCase() === "-inf") return Number.NEGATIVE_INFINITY;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+  };
+  return {
+    meanVolumeDb: parse("mean"),
+    maxVolumeDb: parse("max"),
+  };
+}
+
 /**
  * Validate an MP4 file using ffprobe, extract sample frames, and generate quality_report.json
  */
@@ -38,6 +71,7 @@ export async function inspectAndValidateVideo({
   expectedDuration,
   expectedWidth = 1920,
   expectedHeight = 1080,
+  expectedFrameRate = 30,
   expectAudio = false,
 }: {
   videoPath: string;
@@ -45,6 +79,7 @@ export async function inspectAndValidateVideo({
   expectedDuration: number;
   expectedWidth?: number;
   expectedHeight?: number;
+  expectedFrameRate?: number;
   expectAudio?: boolean;
 }): Promise<QualityReport> {
   const findings: QualityFinding[] = [];
@@ -55,12 +90,24 @@ export async function inspectAndValidateVideo({
     const stat = await fs.stat(videoPath);
     fileSize = stat.size;
     if (fileSize < 1000) {
-      findings.push({ name: "File Size", verdict: "FAIL", details: `File is too small (${fileSize} bytes).` });
+      findings.push({
+        name: "File Size",
+        verdict: "FAIL",
+        details: `File is too small (${fileSize} bytes).`,
+      });
     } else {
-      findings.push({ name: "File Size", verdict: "PASS", details: `Valid file size (${(fileSize / (1024 * 1024)).toFixed(2)} MB).` });
+      findings.push({
+        name: "File Size",
+        verdict: "PASS",
+        details: `Valid file size (${(fileSize / (1024 * 1024)).toFixed(2)} MB).`,
+      });
     }
   } catch (err) {
-    findings.push({ name: "File Existence", verdict: "FAIL", details: `File does not exist: ${(err as Error).message}` });
+    findings.push({
+      name: "File Existence",
+      verdict: "FAIL",
+      details: `File does not exist: ${err instanceof Error ? err.message : "unknown error"}`,
+    });
     return {
       status: "FAIL",
       output_file: videoPath,
@@ -82,32 +129,47 @@ export async function inspectAndValidateVideo({
 
   // FFprobe inspect
   const probeArgs = [
-    "-v", "error",
-    "-show_entries", "stream=index,codec_name,codec_type,width,height,r_frame_rate:format=duration,size,bit_rate",
-    "-of", "json",
+    "-v",
+    "error",
+    "-show_entries",
+    "stream=index,codec_name,codec_type,width,height,r_frame_rate:format=duration,size,bit_rate",
+    "-of",
+    "json",
     videoPath,
   ];
 
-  let probeData: any = {};
+  let probeData: ProbeOutput = {};
   try {
     const { stdout } = await execFileAsync("ffprobe", probeArgs);
-    probeData = JSON.parse(stdout);
+    probeData = JSON.parse(stdout) as ProbeOutput;
   } catch (err) {
-    findings.push({ name: "FFprobe Inspection", verdict: "FAIL", details: `FFprobe failed: ${(err as Error).message}` });
+    findings.push({
+      name: "FFprobe Inspection",
+      verdict: "FAIL",
+      details: `FFprobe failed: ${err instanceof Error ? err.message : "unknown error"}`,
+    });
   }
 
-  const streams = probeData.streams || [];
-  const videoStream = streams.find((s: any) => s.codec_type === "video");
-  const audioStream = streams.find((s: any) => s.codec_type === "audio");
+  const streams = probeData.streams ?? [];
+  const videoStream = streams.find((stream) => stream.codec_type === "video");
+  const audioStream = streams.find((stream) => stream.codec_type === "audio");
 
   const actualDuration = parseFloat(probeData.format?.duration || "0");
   const durationDiff = Math.abs(actualDuration - expectedDuration);
 
   // Video stream checks
   if (!videoStream) {
-    findings.push({ name: "Video Stream", verdict: "FAIL", details: "No video stream found in the output file." });
+    findings.push({
+      name: "Video Stream",
+      verdict: "FAIL",
+      details: "No video stream found in the output file.",
+    });
   } else {
-    findings.push({ name: "Video Stream", verdict: "PASS", details: `Codec: ${videoStream.codec_name}, Dimensions: ${videoStream.width}x${videoStream.height}.` });
+    findings.push({
+      name: "Video Stream",
+      verdict: "PASS",
+      details: `Codec: ${videoStream.codec_name}, Dimensions: ${videoStream.width}x${videoStream.height}.`,
+    });
 
     if (videoStream.width !== expectedWidth || videoStream.height !== expectedHeight) {
       findings.push({
@@ -116,15 +178,78 @@ export async function inspectAndValidateVideo({
         details: `Expected ${expectedWidth}x${expectedHeight}, got ${videoStream.width}x${videoStream.height}.`,
       });
     } else {
-      findings.push({ name: "Resolution", verdict: "PASS", details: `Matches target (${expectedWidth}x${expectedHeight}).` });
+      findings.push({
+        name: "Resolution",
+        verdict: "PASS",
+        details: `Matches target (${expectedWidth}x${expectedHeight}).`,
+      });
     }
   }
 
   // Audio stream checks
   if (expectAudio && !audioStream) {
-    findings.push({ name: "Audio Stream", verdict: "WARN", details: "Expected audio stream, but no audio stream was detected." });
+    findings.push({
+      name: "Audio Stream",
+      verdict: "WARN",
+      details: "Expected audio stream, but no audio stream was detected.",
+    });
   } else if (audioStream) {
-    findings.push({ name: "Audio Stream", verdict: "PASS", details: `Audio stream present (${audioStream.codec_name}).` });
+    findings.push({
+      name: "Audio Stream",
+      verdict: "PASS",
+      details: `Audio stream present (${audioStream.codec_name}).`,
+    });
+    try {
+      const { stderr } = await execFileAsync("ffmpeg", [
+        "-hide_banner",
+        "-i",
+        videoPath,
+        "-vn",
+        "-af",
+        "volumedetect",
+        "-f",
+        "null",
+        "-",
+      ]);
+      const levels = parseAudioVolumeStats(stderr);
+      if (levels.maxVolumeDb === null) {
+        findings.push({
+          name: "Audio Peak",
+          verdict: "WARN",
+          details: "Could not determine audio peak level.",
+        });
+      } else if (levels.maxVolumeDb === Number.NEGATIVE_INFINITY) {
+        findings.push({
+          name: "Audio Peak",
+          verdict: "FAIL",
+          details: "Audio track is silent.",
+        });
+      } else if (levels.maxVolumeDb >= 0) {
+        findings.push({
+          name: "Audio Peak",
+          verdict: "FAIL",
+          details: `Audio peak reaches ${levels.maxVolumeDb.toFixed(1)} dBFS and clips.`,
+        });
+      } else if (levels.maxVolumeDb > -0.5) {
+        findings.push({
+          name: "Audio Peak",
+          verdict: "WARN",
+          details: `Audio peak is close to clipping (${levels.maxVolumeDb.toFixed(1)} dBFS).`,
+        });
+      } else {
+        findings.push({
+          name: "Audio Peak",
+          verdict: "PASS",
+          details: `Audio peak is below clipping (${levels.maxVolumeDb.toFixed(1)} dBFS).`,
+        });
+      }
+    } catch {
+      findings.push({
+        name: "Audio Peak",
+        verdict: "WARN",
+        details: "FFmpeg could not measure audio peak levels.",
+      });
+    }
   }
 
   // Duration tolerance check (within 1.5s tolerance)
@@ -161,10 +286,14 @@ export async function inspectAndValidateVideo({
       try {
         const frameArgs = [
           "-y",
-          "-ss", String(cp.time),
-          "-i", videoPath,
-          "-vframes", "1",
-          "-q:v", "2",
+          "-ss",
+          String(cp.time),
+          "-i",
+          videoPath,
+          "-vframes",
+          "1",
+          "-q:v",
+          "2",
           framePath,
         ];
         await execFileAsync("ffmpeg", frameArgs);
@@ -189,13 +318,26 @@ export async function inspectAndValidateVideo({
     }
   }
 
-  const hasFail = findings.some((f) => f.verdict === "FAIL");
-  const hasWarn = findings.some((f) => f.verdict === "WARN");
-  const overallStatus: QualityReport["status"] = hasFail ? "FAIL" : hasWarn ? "WARN" : "PASS";
-
   const fpsRaw = videoStream?.r_frame_rate || "30/1";
   const [num, den] = fpsRaw.split("/").map(Number);
   const frameRate = den ? Math.round((num || 30) / den) : 30;
+  if (Math.abs(frameRate - expectedFrameRate) > 0.1) {
+    findings.push({
+      name: "Frame Rate",
+      verdict: "FAIL",
+      details: `Expected ${expectedFrameRate} FPS, got ${frameRate} FPS.`,
+    });
+  } else {
+    findings.push({
+      name: "Frame Rate",
+      verdict: "PASS",
+      details: `Output matches the configured ${expectedFrameRate} FPS.`,
+    });
+  }
+
+  const hasFail = findings.some((f) => f.verdict === "FAIL");
+  const hasWarn = findings.some((f) => f.verdict === "WARN");
+  const overallStatus: QualityReport["status"] = hasFail ? "FAIL" : hasWarn ? "WARN" : "PASS";
 
   const report: QualityReport = {
     status: overallStatus,
@@ -228,7 +370,11 @@ export async function inspectAndValidateVideo({
     status: overallStatus,
     completed_at: new Date().toISOString(),
   };
-  await fs.writeFile(path.join(outputDir, "render_manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+  await fs.writeFile(
+    path.join(outputDir, "render_manifest.json"),
+    JSON.stringify(manifest, null, 2),
+    "utf8",
+  );
 
   return report;
 }

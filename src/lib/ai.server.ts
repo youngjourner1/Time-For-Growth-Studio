@@ -2,6 +2,7 @@ import { normalizeGeminiModel } from "./gemini-model.ts";
 import { normalizeGroqModel } from "./groq-model.ts";
 import { DEFAULT_OPENROUTER_MODEL, normalizeOpenRouterModel } from "./openrouter-model.ts";
 import { openRouterHeaders, withProviderRetry } from "./provider-http.ts";
+import { decryptUserSecret } from "./user-secrets.server.ts";
 
 /**
  * Writing AI with provider rotation and optional local fallback.
@@ -187,6 +188,7 @@ export async function loadUserCustomProviders(supabase: any, userId: string): Pr
   const keys: CustomAiKeyConfig[] = (data?.prefs as any)?.custom_ai_keys ?? [];
   return keys
     .filter((k) => k.enabled !== false && typeof k.apiKey === "string" && k.apiKey.trim())
+    .map((key) => ({ ...key, apiKey: decryptUserSecret(key.apiKey) }))
     .flatMap(createAllProvidersFromConfig);
 }
 
