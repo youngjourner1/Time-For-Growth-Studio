@@ -15,6 +15,7 @@ const recurrenceSchema = z.discriminatedUnion("frequency", [
 
 const SaveCalendarSlotInput = z.object({
   id: z.string().uuid().optional(),
+  channelId: z.string().uuid(),
   localTime: z.string().regex(/^\d{2}:\d{2}$/),
   timezone: z.string().min(1).max(100),
   recurrence: recurrenceSchema,
@@ -26,8 +27,25 @@ const SaveCalendarSlotInput = z.object({
     topic: z.string().trim().min(1).max(1000),
     durationMinutes: z.number().int().min(1).max(180),
     nichePackId: z.string().min(1).max(100),
+    contentFormat: z.string().trim().min(1).max(80),
+    targetPlatform: z.literal("youtube"),
+    autoProduction: z.boolean(),
+    autoPublishEnabled: z.boolean().default(false),
+    reviewPolicy: z.literal("human_review_required"),
   }),
 });
+
+export const listCalendarChannels = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { data, error } = await context.supabase
+      .from("channels")
+      .select("id,name,niche")
+      .eq("user_id", context.userId)
+      .order("created_at", { ascending: true });
+    if (error) throw new Error(`Could not load calendar channels: ${error.message}`);
+    return data ?? [];
+  });
 
 export const listCalendarSlots = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -55,10 +73,22 @@ export const saveCalendarSlot = createServerFn({ method: "POST" })
       timezone,
     });
     getNichePack(data.missionTemplate.nichePackId);
+    const { data: channel, error: channelError } = await context.supabase
+      .from("channels")
+      .select("id")
+      .eq("id", data.channelId)
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (channelError) {
+      throw new Error(`Could not verify the calendar channel: ${channelError.message}`);
+    }
+    if (!channel) {
+      throw new Error("Choose a channel that belongs to your account.");
+    }
 
     const values = {
       user_id: context.userId,
-      channel_id: null,
+      channel_id: data.channelId,
       local_time: `${data.localTime}:00`,
       timezone,
       recurrence: data.recurrence as Json,
@@ -66,7 +96,6 @@ export const saveCalendarSlot = createServerFn({ method: "POST" })
       late_policy: data.latePolicy,
       grace_minutes: data.graceMinutes,
       enabled: data.enabled,
-      last_processed_local_date: null,
       updated_at: new Date().toISOString(),
     };
 
@@ -85,7 +114,7 @@ export const saveCalendarSlot = createServerFn({ method: "POST" })
 
     const { data: created, error } = await context.supabase
       .from("calendar_slots")
-      .insert(values)
+      .insert({ ...values, last_processed_local_date: null })
       .select("id")
       .single();
     if (error) throw new Error(`Could not create calendar slot: ${error.message}`);

@@ -14,6 +14,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Sparkles,
+  Video,
 } from "lucide-react";
 import { getProjectBundle, updateMetadata, updateScript } from "@/lib/studio.functions";
 import {
@@ -612,6 +613,33 @@ function Workspace() {
   };
   const generateSceneImage = (sceneId: string) => generateImageAsset("scene", sceneId);
   const generateThumbnail = () => generateImageAsset("thumbnail");
+
+  const renderShortMp4 = async (shortIndex: number) => {
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError || !sessionData.session?.access_token) {
+      throw new Error("Your session expired. Sign in again before rendering.");
+    }
+    const formData = new FormData();
+    formData.append("projectId", id);
+    formData.append("shortIndex", String(shortIndex));
+    formData.append("aspectRatio", "9:16");
+    formData.append("burnCaptions", "true");
+    formData.append("kineticCaptions", "true");
+    const response = await fetch("/api/render-video", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${sessionData.session.access_token}`,
+      },
+      body: formData,
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.ok) {
+      throw new Error(
+        typeof payload?.error === "string" ? payload.error : "Could not start Short render.",
+      );
+    }
+    setTab("Render Video");
+  };
 
   const [batchImageProgress, setBatchImageProgress] = useState<{
     current: number;
@@ -1625,6 +1653,12 @@ function Workspace() {
                 <p className="mt-1 text-xs">{(short.hashtags ?? []).join(" ")}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Action
+                    busy={busy === `render-short-${index}`}
+                    onClick={() => act(`render-short-${index}`, () => renderShortMp4(index))}
+                  >
+                    <Video className="h-3.5 w-3.5" /> Render 9:16 Short MP4
+                  </Action>
+                  <Action
                     onClick={() => download(`short-${index + 1}-script.txt`, short.script ?? "")}
                   >
                     <Download className="h-3.5 w-3.5" /> Script
@@ -1753,6 +1787,21 @@ function Workspace() {
           scenes={scenes}
           isShort={isShort}
           initialVoiceover={data.voiceover}
+          channelId={project.channel_id}
+          defaultMetadata={
+            metadata
+              ? {
+                  selected_title: metadata.selected_title,
+                  description: metadata.description,
+                  tags: Array.isArray(metadata.tags)
+                    ? metadata.tags.filter((t): t is string => typeof t === "string")
+                    : null,
+                }
+              : null
+          }
+          hasProjectThumbnail={thumbnails.some(
+            (t) => t.status === "COMPLETED" && Boolean(t.image_url),
+          )}
           publishReadiness={data.publishingGate}
         />
       )}

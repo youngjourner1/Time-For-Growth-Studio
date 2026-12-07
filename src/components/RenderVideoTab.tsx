@@ -116,6 +116,12 @@ export function RenderVideoTab({
   const loadProjectBundle = useServerFn(getProjectBundle);
   const loadAiProviderStatus = useServerFn(getAiProviderStatus);
   const fetchYtStatus = useServerFn(getYoutubeConnectionStatus);
+  const getRenderAuthHeaders = async () => {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw new Error(`Could not verify the render session: ${error.message}`);
+    const token = data.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : null;
+  };
   const { data: aiProviderStatus } = useQuery({
     queryKey: ["ai-provider-status"],
     queryFn: () => loadAiProviderStatus(),
@@ -388,7 +394,9 @@ export function RenderVideoTab({
 
   const fetchRecentJobs = async () => {
     try {
-      const res = await fetch(`/api/render-video?action=list&projectId=${projectId}`);
+      const headers = await getRenderAuthHeaders();
+      if (!headers) return;
+      const res = await fetch(`/api/render-video?action=list&projectId=${projectId}`, { headers });
       if (res.ok) {
         const data = await res.json();
         if (data.jobs && Array.isArray(data.jobs)) {
@@ -427,7 +435,9 @@ export function RenderVideoTab({
 
     pollTimerRef.current = window.setInterval(async () => {
       try {
-        const res = await fetch(`/api/render-video?action=status&jobId=${jobId}`);
+        const headers = await getRenderAuthHeaders();
+        if (!headers) return;
+        const res = await fetch(`/api/render-video?action=status&jobId=${jobId}`, { headers });
         if (!res.ok) return;
         const data = await res.json();
         if (data.job) {
@@ -756,9 +766,9 @@ export function RenderVideoTab({
         id: result.jobId,
         projectId,
         projectTitle,
-        status: "preparing",
-        progressPercent: 5,
-        stageMessage: "Starting video render pipeline...",
+        status: result.status === "rendering" ? "rendering" : "queued",
+        progressPercent: 0,
+        stageMessage: result.stageMessage ?? "Queued for the durable render worker.",
         createdAt: new Date().toISOString(),
       });
 
@@ -893,19 +903,31 @@ export function RenderVideoTab({
                 <video
                   controls
                   className="w-full max-h-[460px] mx-auto"
-                  src={`/api/render-video?jobId=${activeJob.id}&action=stream`}
+                  src={
+                    activeJob.outputVideoPath?.startsWith("https://")
+                      ? activeJob.outputVideoPath
+                      : `/api/render-video?jobId=${activeJob.id}&action=stream`
+                  }
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <div className="text-xs text-muted-foreground">
-                  Saved on your computer at:{" "}
+                  {activeJob.outputVideoPath?.startsWith("https://")
+                    ? "Ready in private shared storage: "
+                    : "Saved on your computer at: "}
                   <code className="rounded bg-muted px-1.5 py-0.5 text-foreground font-mono">
-                    {activeJob.outputVideoPath}
+                    {activeJob.outputVideoPath?.startsWith("https://")
+                      ? "Downloadable render"
+                      : activeJob.outputVideoPath}
                   </code>
                 </div>
                 <a
-                  href={`/api/render-video?jobId=${activeJob.id}&action=download`}
+                  href={
+                    activeJob.outputVideoPath?.startsWith("https://")
+                      ? activeJob.outputVideoPath
+                      : `/api/render-video?jobId=${activeJob.id}&action=download`
+                  }
                   download
                   className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow hover:bg-primary/90"
                 >
@@ -1891,7 +1913,11 @@ export function RenderVideoTab({
                   </span>
                   {job.status === "completed" && (
                     <a
-                      href={`/api/render-video?jobId=${job.id}&action=download`}
+                      href={
+                        job.outputVideoPath?.startsWith("https://")
+                          ? job.outputVideoPath
+                          : `/api/render-video?jobId=${job.id}&action=download`
+                      }
                       download
                       className="inline-flex items-center gap-1 rounded border border-border px-2.5 py-1 text-xs font-medium hover:bg-accent"
                     >

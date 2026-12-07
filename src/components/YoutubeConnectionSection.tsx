@@ -439,31 +439,29 @@ export function YoutubeConnectionSection() {
 
   const dashboard = dashboardQuery.data as Dashboard | undefined;
   const analyticsSummary = useMemo(() => {
+    const headers = dashboard?.analytics?.columnHeaders ?? [];
     const rows = dashboard?.analytics?.rows ?? [];
-    const values = rows.map((row) => row.slice(1).map(Number));
-    const totals = values.reduce<number[]>(
-      (total, row) =>
-        total.map((value, index) => value + (Number.isFinite(row[index]) ? row[index]! : 0)),
-      Array(8).fill(0) as number[],
-    );
-    const impressions = totals[3] ?? 0;
-    const views = totals[0] ?? 0;
-    const weightedCtr =
-      impressions > 0
-        ? values.reduce((sum, row) => sum + (row[3] ?? 0) * (row[4] ?? 0), 0) / impressions
-        : 0;
+    const metric = (row: unknown[], name: string) => {
+      const index = headers.findIndex((header) => header.name === name);
+      if (index < 0) return 0;
+      const value = Number(row[index]);
+      return Number.isFinite(value) ? value : 0;
+    };
+    const sum = (name: string) => rows.reduce((total, row) => total + metric(row, name), 0);
+    const views = sum("views");
     const weightedAverageViewDuration =
       views > 0
-        ? values.reduce((sum, row) => sum + (row[0] ?? 0) * (row[5] ?? 0), 0) / views
+        ? rows.reduce(
+            (total, row) => total + metric(row, "views") * metric(row, "averageViewDuration"),
+            0,
+          ) / views
         : 0;
     return {
       views,
-      subscribersGained: totals[2] ?? 0,
-      impressions,
-      clickThroughRate: weightedCtr,
+      subscribersGained: sum("subscribersGained"),
       averageViewDurationSeconds: weightedAverageViewDuration,
-      likes: totals[6] ?? 0,
-      comments: totals[7] ?? 0,
+      likes: sum("likes"),
+      comments: sum("comments"),
     };
   }, [dashboard?.analytics]);
 
@@ -834,14 +832,6 @@ export function YoutubeConnectionSection() {
                   ["Videos", dashboard.channel.statistics["videoCount"]],
                   ["28-day views", String(Math.round(analyticsSummary.views))],
                   ["Subscribers gained", String(Math.round(analyticsSummary.subscribersGained))],
-                  ["28-day impressions", String(Math.round(analyticsSummary.impressions))],
-                  [
-                    "Impression CTR",
-                    `${(analyticsSummary.clickThroughRate <= 1
-                      ? analyticsSummary.clickThroughRate * 100
-                      : analyticsSummary.clickThroughRate
-                    ).toFixed(1)}%`,
-                  ],
                   [
                     "Avg. view duration",
                     `${Math.floor(analyticsSummary.averageViewDurationSeconds / 60)}m ${Math.round(
@@ -857,6 +847,10 @@ export function YoutubeConnectionSection() {
                   </div>
                 ))}
               </div>
+              <p className="text-xs text-muted-foreground">
+                Thumbnail impressions and click-through rate are not available through this YouTube
+                Analytics query. Other channel analytics are shown above.
+              </p>
 
               <div className="grid gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wider">

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState, type FormEvent } from "react";
 import {
+  listCalendarChannels,
   listCalendarSlots,
   listProductionNotifications,
   markProductionNotificationRead,
@@ -28,6 +29,7 @@ const WEEKDAYS = [
 
 function CalendarPage() {
   const queryClient = useQueryClient();
+  const loadChannels = useServerFn(listCalendarChannels);
   const loadSlots = useServerFn(listCalendarSlots);
   const loadNotifications = useServerFn(listProductionNotifications);
   const saveSlot = useServerFn(saveCalendarSlot);
@@ -40,6 +42,14 @@ function CalendarPage() {
   } = useQuery({
     queryKey: ["calendar-slots"],
     queryFn: () => loadSlots(),
+  });
+  const {
+    data: channels = [],
+    isLoading: channelsLoading,
+    error: channelsError,
+  } = useQuery({
+    queryKey: ["calendar-channels"],
+    queryFn: () => loadChannels(),
   });
   const { data: notifications = [], error: notificationError } = useQuery({
     queryKey: ["production-notifications"],
@@ -59,24 +69,44 @@ function CalendarPage() {
   const [graceMinutes, setGraceMinutes] = useState(120);
   const [durationMinutes, setDurationMinutes] = useState(8);
   const [nichePackId, setNichePackId] = useState("universal");
+  const [channelId, setChannelId] = useState("");
+  const [contentFormat, setContentFormat] = useState("explainer");
+  const [autoProduction, setAutoProduction] = useState(true);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingEnabled, setEditingEnabled] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
     mutationFn: () =>
       saveSlot({
         data: {
+          ...(editingId ? { id: editingId } : {}),
+          channelId,
           localTime: time,
           timezone,
           recurrence:
             frequency === "daily" ? { frequency: "daily" } : { frequency: "weekly", weekdays },
           latePolicy,
           graceMinutes,
-          missionTemplate: { title, topic, durationMinutes, nichePackId },
+          enabled: editingEnabled,
+          missionTemplate: {
+            title,
+            topic,
+            durationMinutes,
+            nichePackId,
+            contentFormat,
+            targetPlatform: "youtube",
+            autoProduction,
+            autoPublishEnabled: false,
+            reviewPolicy: "human_review_required",
+          },
         },
       }),
     onSuccess: async () => {
       setTitle("");
       setTopic("");
+      setEditingId(null);
+      setEditingEnabled(true);
       setFormError(null);
       await queryClient.invalidateQueries({ queryKey: ["calendar-slots"] });
     },
@@ -99,6 +129,46 @@ function CalendarPage() {
     setFormError(null);
     saveMutation.mutate();
   };
+  const saveButtonLabel = editingId ? "Update calendar slot" : "Save calendar slot";
+
+  const editSlot = (slot: (typeof slots)[number]) => {
+    const template =
+      slot.mission_template && typeof slot.mission_template === "object"
+        ? (slot.mission_template as Record<string, unknown>)
+        : {};
+    const recurrence =
+      slot.recurrence && typeof slot.recurrence === "object"
+        ? (slot.recurrence as Record<string, unknown>)
+        : {};
+    setEditingId(slot.id);
+    setEditingEnabled(slot.enabled);
+    setChannelId(slot.channel_id ?? "");
+    setTitle(String(template["title"] ?? ""));
+    setTopic(String(template["topic"] ?? ""));
+    setDurationMinutes(Number(template["durationMinutes"] ?? 8));
+    setNichePackId(String(template["nichePackId"] ?? "universal"));
+    setContentFormat(String(template["contentFormat"] ?? "explainer"));
+    setAutoProduction(template["autoProduction"] !== false);
+    setTime(slot.local_time.slice(0, 5));
+    setTimezone(slot.timezone);
+    setLatePolicy(slot.late_policy as "run_next_tick" | "skip_after_grace" | "require_review");
+    setGraceMinutes(slot.grace_minutes);
+    if (recurrence["frequency"] === "daily") {
+      setFrequency("daily");
+      setWeekdays([]);
+    } else {
+      setFrequency("weekly");
+      setWeekdays(
+        Array.isArray(recurrence["weekdays"])
+          ? recurrence["weekdays"].filter(
+              (day): day is number => typeof day === "number" && Number.isInteger(day),
+            )
+          : [1, 2, 3, 4, 5],
+      );
+    }
+    setFormError(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   return (
     <main className="space-y-8">
@@ -108,14 +178,42 @@ function CalendarPage() {
         </p>
         <h1 className="font-display text-3xl tracking-tight">PRODUCTION CALENDAR</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
-          A calendar occurrence creates a project and mission only. It never uploads or publishes;
-          production and public-publishing approvals remain separate.
+          Enabled slots queue durable production. Research, rights, policy, and publishing approvals
+          still apply. Public YouTube publishing remains manual; automatic publishing is off.
         </p>
       </header>
 
       <form onSubmit={submit} className="grid gap-4 rounded-xl border border-border bg-card p-5">
-        <h2 className="font-display text-xl">Add a recurring mission slot</h2>
+        <h2 className="font-display text-xl">
+          {editingId ? "Edit recurring mission slot" : "Add a recurring mission slot"}
+        </h2>
+        {channelsError && (
+          <p role="alert" className="text-sm text-destructive">
+            {channelsError.message}
+          </p>
+        )}
+        {channels.length === 0 && !channelsLoading && !channelsError && (
+          <p role="alert" className="text-sm text-destructive">
+            Connect or create a channel before scheduling production.
+          </p>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
+          <label className="grid gap-1 text-sm">
+            Channel
+            <select
+              required
+              value={channelId}
+              onChange={(event) => setChannelId(event.target.value)}
+              className="rounded-md border border-border bg-background px-3 py-2"
+            >
+              <option value="">Select a channel</option>
+              {channels.map((channel) => (
+                <option key={channel.id} value={channel.id}>
+                  {channel.name} {channel.niche ? `· ${channel.niche}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="grid gap-1 text-sm">
             Mission title
             <input
@@ -180,6 +278,30 @@ function CalendarPage() {
                 </option>
               ))}
             </select>
+          </label>
+          <label className="grid gap-1 text-sm">
+            Content format
+            <select
+              value={contentFormat}
+              onChange={(event) => setContentFormat(event.target.value)}
+              className="rounded-md border border-border bg-background px-3 py-2"
+            >
+              <option value="explainer">Explainer</option>
+              <option value="documentary">Documentary</option>
+              <option value="narrative">Narrative</option>
+              <option value="analysis">Analysis</option>
+            </select>
+          </label>
+          <p className="self-end text-sm text-muted-foreground">
+            Target: YouTube · human review gates required · auto-publishing off
+          </p>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={autoProduction}
+              onChange={(event) => setAutoProduction(event.target.checked)}
+            />
+            Queue production automatically when the slot occurs
           </label>
           <label className="grid gap-1 text-sm">
             Duration (minutes)
@@ -255,11 +377,29 @@ function CalendarPage() {
         )}
         <button
           type="submit"
-          disabled={saveMutation.isPending || (frequency === "weekly" && weekdays.length === 0)}
+          disabled={
+            saveMutation.isPending ||
+            channels.length === 0 ||
+            !channelId ||
+            (frequency === "weekly" && weekdays.length === 0)
+          }
           className="w-fit rounded-md bg-foreground px-4 py-2 text-sm font-semibold text-background disabled:opacity-50"
         >
-          {saveMutation.isPending ? "Saving…" : "Save calendar slot"}
+          {saveMutation.isPending ? "Saving…" : saveButtonLabel}
         </button>
+        {editingId && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingId(null);
+              setEditingEnabled(true);
+              setFormError(null);
+            }}
+            className="w-fit rounded-md border border-border px-4 py-2 text-sm font-medium"
+          >
+            Cancel edit
+          </button>
+        )}
       </form>
 
       <section className="space-y-3">
@@ -342,15 +482,29 @@ function CalendarPage() {
                     {slot.enabled ? "Enabled" : "Paused"} · niche{" "}
                     {String(template["nichePackId"] ?? "universal")}
                   </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Channel:{" "}
+                    {channels.find((channel) => channel.id === slot.channel_id)?.name ??
+                      "Needs selection"}
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={toggleMutation.isPending}
-                  onClick={() => toggleMutation.mutate({ id: slot.id, enabled: !slot.enabled })}
-                  className="rounded-md border border-border px-3 py-2 text-sm font-medium"
-                >
-                  {slot.enabled ? "Pause" : "Resume"}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => editSlot(slot)}
+                    className="rounded-md border border-border px-3 py-2 text-sm font-medium"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={toggleMutation.isPending || !slot.channel_id}
+                    onClick={() => toggleMutation.mutate({ id: slot.id, enabled: !slot.enabled })}
+                    className="rounded-md border border-border px-3 py-2 text-sm font-medium"
+                  >
+                    {slot.enabled ? "Pause" : "Resume"}
+                  </button>
+                </div>
               </article>
             );
           })}

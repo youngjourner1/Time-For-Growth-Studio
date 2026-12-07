@@ -8,11 +8,12 @@
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
+    "worker:render": "node --experimental-strip-types scripts/render-worker.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint",
-    "test": "node --experimental-strip-types --test tests/ai.test.ts tests/openrouter-models.test.ts tests/music-generation.test.ts tests/image-generation.test.ts tests/rendering-polish.test.ts tests/zip.test.ts tests/evidence-rights-foundation.test.ts tests/research.test.ts tests/production-calendar.test.ts tests/media-rights.test.ts tests/growth-policy.test.ts"
+    "test": "node --experimental-strip-types --test tests/ai.test.ts tests/openrouter-models.test.ts tests/music-generation.test.ts tests/image-generation.test.ts tests/rendering-polish.test.ts tests/zip.test.ts tests/evidence-rights-foundation.test.ts tests/research.test.ts tests/production-calendar.test.ts tests/media-rights.test.ts tests/growth-policy.test.ts tests/studio-upgrades.test.ts"
   },
   "overrides": {
     "rolldown": "1.2.1"

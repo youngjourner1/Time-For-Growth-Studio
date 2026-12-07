@@ -3,9 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
-import { callJson, strArray } from "./ai.server";
 import { findVisualStylePreset } from "./visual-styles";
-import { syncStableClaims } from "./claims/stable-claims";
 import { getNichePack } from "./research/niche-packs";
 import { isResearchStale } from "./research/research-core";
 import {
@@ -15,6 +13,13 @@ import {
 
 const ProjectInput = z.object({ projectId: z.string().uuid() });
 const WORDS_PER_SECOND = 2.4;
+const strArray = { type: "array", items: { type: "string" } } as const;
+type CallJsonArgs = Parameters<typeof import("./ai.server").callJson>[0];
+
+async function callJson<T>(args: CallJsonArgs): Promise<T> {
+  const { callJson: run } = await import("./ai.server");
+  return run<T>(args);
+}
 
 export type CoreCtx = { supabase: SupabaseClient<Database>; userId: string; lockToken?: string };
 type Ctx = Awaited<ReturnType<typeof loadContext>>;
@@ -710,6 +715,7 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
   // Apply the source-verification rules to cached outputs too, so old checkpoints cannot
   // accidentally retain optimistic VERIFIED labels after a deployment update.
   claims = (claims ?? []).map(normalizeClaim);
+  const { syncStableClaims } = await import("./claims/stable-claims");
   await syncStableClaims(context.supabase as any, data.projectId, claims);
   const { error: deleteError } = await context.supabase
     .from("fact_checks")

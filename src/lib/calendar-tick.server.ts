@@ -6,13 +6,34 @@ import {
   isScheduledWeekday,
   resolveLocalOccurrence,
 } from "@/lib/production/calendar";
+import { redactSensitiveText } from "@/lib/security/redaction";
 
 const MAX_CATCH_UP_DAYS = 14;
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, item]) => [key, canonicalize(item)]),
+    );
+  }
+  return value;
+}
+
+async function hashManifest(manifest: Record<string, unknown>) {
+  const bytes = new TextEncoder().encode(JSON.stringify(canonicalize(manifest)));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export async function runCalendarTick(now = Date.now()) {
   const { data: slots, error } = await supabaseAdmin
     .from("calendar_slots")
-    .select("id,local_time,timezone,recurrence,last_processed_local_date,late_policy,grace_minutes")
+    .select(
+      "id,user_id,channel_id,local_time,timezone,recurrence,mission_template,last_processed_local_date,late_policy,grace_minutes",
+    )
     .eq("enabled", true)
     .order("created_at");
   if (error) throw new Error(`Could not load calendar slots: ${error.message}`);
@@ -36,21 +57,50 @@ export async function runCalendarTick(now = Date.now()) {
           };
           const resolved = resolveLocalOccurrence(localOccurrence);
           if (resolved.scheduledAt && Date.parse(resolved.scheduledAt) > now) break;
-          const { error: materializeError } = await supabaseAdmin.rpc(
-            "materialize_calendar_occurrence",
-            {
-              _slot_id: slot.id,
-              _occurrence_key: createOccurrenceKey(slot.id, localOccurrence),
-              _local_date: occurrenceDate,
-              _local_time: `${localTime}:00`,
-              _timezone: slot.timezone,
-              _scheduled_at: resolved.scheduledAt,
-              _dst_resolution: resolved.dstResolution,
-            },
-          );
-          if (materializeError) {
-            throw new Error(
-              `Could not materialize calendar occurrence for slot ${slot.id}: ${materializeError.message}`,
+          const occurrenceKey = createOccurrenceKey(slot.id, localOccurrence);
+          const inputManifest = {
+            source: "calendar",
+            slotId: slot.id,
+            occurrenceKey,
+            scheduledAt: resolved.scheduledAt,
+            channelId: slot.channel_id,
+            userId: slot.user_id,
+            missionTemplate: slot.mission_template,
+          };
+          const inputHash = await hashManifest(inputManifest);
+          const materialize = await supabaseAdmin.rpc("materialize_calendar_occurrence", {
+            _slot_id: slot.id,
+            _occurrence_key: occurrenceKey,
+            _local_date: occurrenceDate,
+            _local_time: `${localTime}:00`,
+            _timezone: slot.timezone,
+            _scheduled_at: resolved.scheduledAt,
+            _dst_resolution: resolved.dstResolution,
+            _input_manifest: inputManifest,
+            _input_hash: inputHash,
+          });
+          if (materialize.error) {
+            const message = redactSensitiveText(materialize.error.message).slice(0, 2000);
+            const { error: recordError } = await supabaseAdmin.rpc(
+              "record_calendar_occurrence_failure",
+              {
+                _slot_id: slot.id,
+                _occurrence_key: occurrenceKey,
+                _local_date: occurrenceDate,
+                _local_time: `${localTime}:00`,
+                _timezone: slot.timezone,
+                _scheduled_at: resolved.scheduledAt,
+                _dst_resolution: resolved.dstResolution,
+                _error_message: message,
+              },
+            );
+            if (recordError) {
+              throw new Error(
+                `Could not persist calendar occurrence failure for slot ${slot.id}: ${recordError.message}`,
+              );
+            }
+            console.error(
+              `[calendar-tick] Calendar occurrence failed for slot ${slot.id}: ${message}`,
             );
           }
         }

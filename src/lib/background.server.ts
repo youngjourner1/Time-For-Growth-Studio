@@ -18,11 +18,7 @@ import { OPENROUTER_VOICES } from "./openrouter-voices";
 import { GEMINI_TTS_VOICES } from "./gemini-models";
 import { isEdgeTtsVoice } from "./edge-tts.server";
 import type { Json } from "@/integrations/supabase/types";
-import {
-  classifyProductionError,
-  getRetryDelayMs,
-  isProductionJobClaimable,
-} from "./production/calendar";
+import { classifyProductionError, getRetryDelayMs } from "./production/calendar";
 import { redactSensitiveText } from "./security/redaction";
 
 const LOCK_SECONDS = 150;
@@ -154,7 +150,12 @@ async function advanceOnce(
     return { done: false, note: "Captions ready" };
   }
   if (!p["qc"]) {
-    await runQualityControlCore({ context: ctx, data });
+    const quality = await runQualityControlCore({ context: ctx, data });
+    if (quality.status === "NEEDS_ATTENTION") {
+      throw new Error(
+        "Production is blocked by editorial quality failures. Resolve the blocking findings and rerun quality control.",
+      );
+    }
     return { done: true, note: "Final quality check finished" };
   }
   return { done: true, note: "All steps finished" };
@@ -166,11 +167,11 @@ async function claim(ctx: CoreCtx, projectId: string): Promise<string | null> {
   const { data, error } = await ctx.supabase
     .from("projects")
     .update({
+      bg_status: "running",
       bg_locked_until: new Date(Date.now() + LOCK_SECONDS * 1000).toISOString(),
       bg_lock_token: lockToken,
     })
     .eq("id", projectId)
-    .eq("bg_status", "running")
     .or(`bg_locked_until.is.null,bg_locked_until.lt.${now}`)
     .select("id")
     .maybeSingle();
@@ -184,7 +185,6 @@ async function renewLease(ctx: CoreCtx, projectId: string, lockToken: string) {
     .update({ bg_locked_until: new Date(Date.now() + LOCK_SECONDS * 1000).toISOString() })
     .eq("id", projectId)
     .eq("bg_lock_token", lockToken)
-    .eq("bg_status", "running")
     .select("id")
     .maybeSingle();
   if (error) throw new Error(`Could not renew the background job lock: ${error.message}`);
@@ -206,83 +206,53 @@ type ActiveProductionJob = {
 async function claimProductionJob(
   ctx: CoreCtx,
   projectId: string,
-): Promise<ActiveProductionJob | "deferred" | null> {
-  const { data: job, error: readError } = await ctx.supabase
-    .from("production_jobs")
-    .select("id,run_id,input_hash,status,attempt_count,max_attempts,available_at,lease_until")
-    .eq("project_id", projectId)
-    .in("job_type", ["pipeline", "voiceover"])
-    .in("status", ["queued", "retry_wait", "running"])
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (readError) throw new Error(`Could not load the durable production job: ${readError.message}`);
-  if (!job) return null;
-
-  const nowMs = Date.now();
-  if (!isProductionJobClaimable(job.status, job.available_at, job.lease_until, nowMs)) {
-    return "deferred";
+): Promise<ActiveProductionJob | "deferred" | "terminal" | null> {
+  const { data: exhausted, error: recoveryError } = await ctx.supabase.rpc(
+    "fail_exhausted_production_job",
+    { _project_id: projectId },
+  );
+  if (recoveryError) {
+    throw new Error(`Could not recover an exhausted production job: ${recoveryError.message}`);
   }
+  if (exhausted === true) return "terminal";
 
   const workerId = `pipeline:${crypto.randomUUID()}`;
-  const attemptCount = job.attempt_count + 1;
-  const now = new Date(nowMs).toISOString();
-  const leaseUntil = new Date(nowMs + LOCK_SECONDS * 1000).toISOString();
-  const { data: claimed, error: claimError } = await ctx.supabase
-    .from("production_jobs")
-    .update({
-      status: "running",
-      attempt_count: attemptCount,
-      worker_id: workerId,
-      lease_until: leaseUntil,
-      heartbeat_at: now,
-      ...(job.status === "queued" ? { started_at: now } : {}),
-      updated_at: now,
-    })
-    .eq("id", job.id)
-    .in("status", ["queued", "retry_wait", "running"])
-    .select("id")
-    .maybeSingle();
-  if (claimError)
-    throw new Error(`Could not claim the durable production job: ${claimError.message}`);
-  if (!claimed) return null;
-
-  const { error: runError } = await ctx.supabase
-    .from("production_runs")
-    .update({ status: "running", started_at: now })
-    .eq("id", job.run_id);
-  if (runError) throw new Error(`Could not start the production run: ${runError.message}`);
-
-  const { error: abandonedError } = await ctx.supabase
-    .from("job_attempts")
-    .update({ status: "abandoned", ended_at: now })
-    .eq("job_id", job.id)
-    .eq("status", "running")
-    .lt("attempt_number", attemptCount);
-  if (abandonedError)
-    throw new Error(`Could not recover a stale job attempt: ${abandonedError.message}`);
-
-  const { data: attempt, error: attemptError } = await ctx.supabase
-    .from("job_attempts")
-    .insert({
-      job_id: job.id,
-      attempt_number: attemptCount,
-      worker_id: workerId,
-      status: "running",
-    })
-    .select("id")
-    .single();
-  if (attemptError) throw new Error(`Could not record the job attempt: ${attemptError.message}`);
+  const { data, error } = await ctx.supabase.rpc("claim_production_job", {
+    _project_id: projectId,
+    _worker_id: workerId,
+    _lease_seconds: LOCK_SECONDS,
+  });
+  if (error) throw new Error(`Could not claim the durable production job: ${error.message}`);
+  if (data === null) return null;
+  if (typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("The durable job claim returned an invalid response.");
+  }
+  const record = data as Record<string, unknown>;
+  if (record["deferred"] === true) return "deferred";
+  const requiredString = (key: string) => {
+    const value = record[key];
+    if (typeof value !== "string" || !value) {
+      throw new Error(`The durable job claim omitted ${key}.`);
+    }
+    return value;
+  };
+  const requiredNumber = (key: string) => {
+    const value = record[key];
+    if (typeof value !== "number" || !Number.isInteger(value)) {
+      throw new Error(`The durable job claim omitted ${key}.`);
+    }
+    return value;
+  };
   return {
-    id: job.id,
+    id: requiredString("id"),
     projectId,
-    runId: job.run_id,
-    inputHash: job.input_hash,
-    attemptId: attempt.id,
-    attemptCount,
-    maxAttempts: job.max_attempts,
-    workerId,
-    startedAt: now,
+    runId: requiredString("runId"),
+    inputHash: requiredString("inputHash"),
+    attemptId: requiredString("attemptId"),
+    attemptCount: requiredNumber("attemptCount"),
+    maxAttempts: requiredNumber("maxAttempts"),
+    workerId: requiredString("workerId"),
+    startedAt: requiredString("startedAt"),
   };
 }
 
@@ -451,7 +421,7 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
   const lockToken = await claim(ctx, projectId);
   if (!lockToken) return;
   const activeJob = await claimProductionJob(ctx, projectId);
-  if (activeJob === "deferred") {
+  if (activeJob === "deferred" || activeJob === "terminal") {
     const { error } = await ctx.supabase
       .from("projects")
       .update({
@@ -461,7 +431,11 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
       })
       .eq("id", projectId)
       .eq("bg_lock_token", lockToken);
-    if (error) throw new Error(`Could not release a deferred project lock: ${error.message}`);
+    if (error) {
+      throw new Error(
+        `Could not release the ${activeJob === "deferred" ? "deferred" : "terminal"} project lock: ${error.message}`,
+      );
+    }
     return;
   }
 

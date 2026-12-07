@@ -17,6 +17,34 @@ const migration = fs.readFileSync(
   path.resolve(process.cwd(), "drizzle/migrations/0010_durable_missions_jobs_calendar.sql"),
   "utf8",
 );
+const queueMigration = fs.readFileSync(
+  path.resolve(process.cwd(), "drizzle/migrations/0013_calendar_production_queue.sql"),
+  "utf8",
+);
+const recoveryMigration = fs.readFileSync(
+  path.resolve(process.cwd(), "drizzle/migrations/0014_exhausted_worker_recovery.sql"),
+  "utf8",
+);
+const renderMigration = fs.readFileSync(
+  path.resolve(process.cwd(), "drizzle/migrations/0015_durable_remote_render_jobs.sql"),
+  "utf8",
+);
+const pipelineTick = fs.readFileSync(
+  path.resolve(process.cwd(), "src/lib/pipeline-tick.server.ts"),
+  "utf8",
+);
+const backgroundWorker = fs.readFileSync(
+  path.resolve(process.cwd(), "src/lib/background.server.ts"),
+  "utf8",
+);
+const renderWorker = fs.readFileSync(
+  path.resolve(process.cwd(), "src/lib/rendering/production-worker.server.ts"),
+  "utf8",
+);
+const renderRoute = fs.readFileSync(
+  path.resolve(process.cwd(), "src/routes/api/render-video.ts"),
+  "utf8",
+);
 
 test("calendar local times resolve normal, ambiguous, and skipped DST occurrences", () => {
   assert.deepEqual(
@@ -146,4 +174,81 @@ test("Phase 3 migration defines durable runs, jobs, idempotent occurrences, and 
   assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.queue_project_production/);
   assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.materialize_calendar_occurrence/);
   assert.match(migration, /public\.owns_project\(project_id\)/);
+});
+
+test("calendar production queues one durable job atomically and reports failed occurrences", () => {
+  assert.match(
+    queueMigration,
+    /calendar_slots_channel_required CHECK \(channel_id IS NOT NULL\) NOT VALID/,
+  );
+  assert.match(migration, /occurrence_key text NOT NULL UNIQUE/);
+  assert.match(queueMigration, /ON CONFLICT \(occurrence_key\) DO NOTHING/);
+  assert.match(queueMigration, /INSERT INTO public\.production_runs/);
+  assert.match(queueMigration, /INSERT INTO public\.production_jobs/);
+  assert.match(queueMigration, /idempotency_key, input_manifest, input_hash/);
+  assert.match(
+    queueMigration,
+    /status = CASE WHEN v_auto_production THEN 'production_queued' ELSE 'mission_created' END/,
+  );
+  assert.match(
+    queueMigration,
+    /CREATE OR REPLACE FUNCTION public\.record_calendar_occurrence_failure/,
+  );
+  assert.match(queueMigration, /'calendar_occurrence_failed'/);
+  assert.match(queueMigration, /CREATE OR REPLACE FUNCTION public\.claim_production_job/);
+  assert.match(queueMigration, /FOR UPDATE SKIP LOCKED/);
+  assert.match(queueMigration, /INSERT INTO public\.job_attempts/);
+  assert.match(queueMigration, /GRANT EXECUTE ON FUNCTION public\.claim_production_job/);
+  assert.match(queueMigration, /status = 'awaiting_render'/);
+  assert.match(
+    queueMigration,
+    /A production run cannot complete before a technically verified render/,
+  );
+  assert.match(queueMigration, /'render_required'/);
+});
+
+test("expired worker leases stop retrying after the configured attempt limit", () => {
+  assert.match(recoveryMigration, /attempt_count >= max_attempts/);
+  assert.match(recoveryMigration, /error_class = 'worker_lost'/);
+  assert.match(recoveryMigration, /SET status = 'failed'/);
+  assert.match(recoveryMigration, /SET status = 'blocked'/);
+  assert.match(recoveryMigration, /'mission_blocked'/);
+  assert.match(backgroundWorker, /\.rpc\(\s*"fail_exhausted_production_job"/);
+  assert.match(backgroundWorker, /activeJob === "terminal"/);
+});
+
+test("render requests queue immutable storage-backed jobs completed only after technical QC", () => {
+  assert.match(renderMigration, /ADD COLUMN input_manifest jsonb NOT NULL/);
+  assert.match(renderMigration, /ADD COLUMN progress jsonb NOT NULL/);
+  assert.match(renderMigration, /CREATE OR REPLACE FUNCTION public\.queue_render_production_job/);
+  assert.match(renderMigration, /CREATE OR REPLACE FUNCTION public\.claim_render_production_job/);
+  assert.match(renderMigration, /FOR UPDATE SKIP LOCKED/);
+  assert.match(renderMigration, /CREATE OR REPLACE FUNCTION public\.cancel_render_production_job/);
+  assert.match(renderMigration, /outputHash/);
+  assert.match(renderMigration, /technicalQcStatus/);
+  assert.match(
+    renderMigration,
+    /A render job requires a verified output hash and passing technical QC/,
+  );
+  assert.match(
+    renderMigration,
+    /SET status = 'failed',\s+rights_check_result = jsonb_build_object\('error', v_error\)/,
+  );
+  assert.match(renderMigration, /status = 'completed'/);
+  assert.match(renderWorker, /checksum !== input\.assetChecksums\[objectPath\]/);
+  assert.match(
+    renderWorker,
+    /\.upload\(outputObjectPath, createReadStream\(renderResult\.outputVideoPath\)/,
+  );
+  assert.match(renderWorker, /\.rpc\("complete_production_job"/);
+  assert.match(renderWorker, /quality\.status === "FAIL"/);
+  assert.match(renderRoute, /\.rpc\(\s*"queue_render_production_job"/);
+  assert.doesNotMatch(renderRoute, /createAndRunRenderJob/);
+});
+
+test("pipeline scheduler discovers durable jobs independently of project bg_status", () => {
+  assert.match(pipelineTick, /\.from\("production_jobs"\)/);
+  assert.match(pipelineTick, /isProductionJobClaimable/);
+  assert.match(backgroundWorker, /\.rpc\("claim_production_job"/);
+  assert.match(queueMigration, /UPDATE public\.projects\s+SET bg_status = 'running'/);
 });

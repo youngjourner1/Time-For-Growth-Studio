@@ -69,3 +69,22 @@ export function getSceneCacheKey(
   };
   return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }
+
+/**
+ * Maps a visual finish preset into safe FFmpeg filter steps.
+ */
+export function buildVisualFinishFilter(visualFinish: VisualFinish, visualPolish: boolean): string {
+  const filters: string[] = [];
+  if (visualFinish === "minimal_crisp") {
+    filters.push("eq=contrast=1.08:saturation=0.95", "unsharp=5:5:0.35:3:3:0.0");
+  } else if (visualFinish === "warm_paper") {
+    filters.push("eq=contrast=1.03:saturation=1.06", "colorbalance=rs=0.04:gs=0.02:bs=-0.03");
+  } else if (visualFinish === "retro_tv") {
+    filters.push("eq=contrast=1.08:saturation=0.92", "drawgrid=w=0:h=4:t=1:c=black@0.20", "vignette=PI/5");
+  } else if (visualFinish === "survival_noir") {
+    filters.push("eq=contrast=1.14:brightness=-0.03:saturation=0.78", "vignette=PI/4");
+  } else if (visualPolish) {
+    filters.push("eq=contrast=1.04:saturation=1.06", "unsharp=5:5:0.25:3:3:0.0");
+  }
+  return filters.length ? `,${filters.join(",")}` : "";
+}

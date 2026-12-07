@@ -108,45 +108,6 @@ function hasServerKey(...names: string[]): boolean {
   });
 }
 
-async function getSavedProviderKey(
-  supabase: any,
-  userId: string,
-  keyId: string,
-  provider: z.infer<typeof KeyProvider>,
-) {
-  const { data: settings, error } = await supabase
-    .from("user_settings")
-    .select("prefs")
-    .eq("user_id", userId)
-    .maybeSingle();
-  fail("Could not load saved AI provider keys", error);
-
-  const prefs = settings?.prefs;
-  if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
-    throw new Error("Saved AI provider settings have an invalid format.");
-  }
-  const keys = (prefs as Record<string, unknown>)["custom_ai_keys"];
-  if (!Array.isArray(keys)) throw new Error("Saved AI provider keys have an invalid format.");
-  const savedKey = keys.find(
-    (item): item is Record<string, unknown> =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      !Array.isArray(item) &&
-      (item as Record<string, unknown>)["id"] === keyId,
-  );
-  if (!savedKey || savedKey["provider"] !== provider || savedKey["enabled"] === false) {
-    throw new Error(
-      `The saved ${PROVIDER_LABELS[provider]} key could not be found or is disabled.`,
-    );
-  }
-  const apiKey = savedKey["apiKey"];
-  if (typeof apiKey !== "string" || !apiKey.trim()) {
-    throw new Error(`The saved ${PROVIDER_LABELS[provider]} key has no API key configured.`);
-  }
-  const { decryptUserSecret } = await import("@/lib/user-secrets.server");
-  return decryptUserSecret(apiKey);
-}
-
 export const getAiProviderStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
@@ -281,6 +242,7 @@ export const getGeminiModels = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -304,6 +266,7 @@ export const getGeminiImageModels = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -327,6 +290,7 @@ export const getGeminiTtsModels = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => z.object({ keyId: z.string().min(1).max(100) }).parse(d))
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -358,6 +322,7 @@ export const getSavedProviderModels = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
     if (data.provider === "custom") return [];
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -442,6 +407,7 @@ export const testSavedGeminiModel = createServerFn({ method: "POST" })
   )
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -469,6 +435,7 @@ export const testSavedProviderModel = createServerFn({ method: "POST" })
   )
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,
@@ -518,6 +485,7 @@ export const testSavedOpenRouterModel = createServerFn({ method: "POST" })
   )
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
+    const { getSavedProviderKey } = await import("@/lib/saved-provider-key.server");
     const apiKey = await getSavedProviderKey(
       context.supabase,
       context.userId,

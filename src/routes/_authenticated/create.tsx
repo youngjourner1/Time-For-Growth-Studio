@@ -37,7 +37,12 @@ const PILLARS = [
 
 function Create() {
   const navigate = useNavigate();
-  const { data: workspace } = useQuery({ queryKey: ["workspace"], queryFn: () => getWorkspace() });
+  const {
+    data: workspace,
+    error: workspaceError,
+    isPending: workspacePending,
+    refetch: refetchWorkspace,
+  } = useQuery({ queryKey: ["workspace"], queryFn: () => getWorkspace() });
 
   const create = useServerFn(createProject);
   const suggest = useServerFn(suggestTitles);
@@ -259,12 +264,33 @@ function Create() {
               }}
               className="w-full rounded-md border border-border bg-background p-3 text-sm"
             >
-              {channels.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
+              {workspacePending ? (
+                <option value="">Loading channels…</option>
+              ) : channels.length ? (
+                channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))
+              ) : (
+                <option value="">
+                  {workspaceError ? "Channel data unavailable" : "No channels found"}
                 </option>
-              ))}
+              )}
             </select>
+            {workspaceError && (
+              <p role="alert" className="mt-2 text-xs text-destructive">
+                Could not load workspace data:{" "}
+                {workspaceError instanceof Error ? workspaceError.message : "Unknown error."}{" "}
+                <button
+                  type="button"
+                  onClick={() => void refetchWorkspace()}
+                  className="underline underline-offset-2"
+                >
+                  Retry
+                </button>
+              </p>
+            )}
           </Field>
           <Field label="Character">
             <select

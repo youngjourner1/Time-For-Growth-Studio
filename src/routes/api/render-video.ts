@@ -11,9 +11,9 @@ import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/renderin
 import { createMotionGraphicMap } from "@/lib/rendering/motion-graphics";
 import {
   cancelRenderJob,
-  createAndRunRenderJob,
   getJobState,
   listRecentJobs,
+  type RenderJob,
 } from "@/lib/rendering/worker";
 import type {
   AspectRatio,
@@ -60,7 +60,143 @@ type RenderSceneRow = {
 };
 
 function jsonError(message: string, status: number) {
-  return Response.json({ error: message }, { status });
+  return Response.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+async function getAuthenticatedUserId(request: Request): Promise<string | Response> {
+  const authorization = request.headers.get("authorization") ?? "";
+  const token = /^Bearer ([^\s,]+)$/.exec(authorization)?.[1];
+  if (!token) return jsonError("Authentication token is required.", 401);
+  const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+  const publishableKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+  if (!supabaseUrl || !publishableKey) {
+    return jsonError("Supabase is not configured on the server.", 503);
+  }
+  const authClient = createClient<Database>(supabaseUrl, publishableKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await authClient.auth.getUser(token);
+  if (error || typeof data?.user?.id !== "string") {
+    return jsonError("Session is invalid or expired. Please sign in again.", 401);
+  }
+  return data.user.id;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+type DurableRenderJob = Omit<RenderJob, "qualityReport"> & {
+  qualityReport?: {
+    status: "PASS" | "WARN" | "FAIL";
+    findings: string[];
+    duration?: number;
+    resolution?: string;
+    hasAudio?: boolean;
+  };
+};
+
+function mapDurableRenderJob(
+  row: {
+    id: string;
+    project_id: string;
+    status: string;
+    progress: unknown;
+    input_manifest: unknown;
+    output_manifest: unknown;
+    error_message: string | null;
+    created_at: string;
+    updated_at: string;
+    completed_at: string | null;
+  },
+  projectTitle: string,
+  outputVideoPath?: string,
+): DurableRenderJob {
+  const input = isRecord(row.input_manifest) ? row.input_manifest : {};
+  const output = isRecord(row.output_manifest) ? row.output_manifest : {};
+  const progress = isRecord(row.progress) ? row.progress : {};
+  const quality = isRecord(output["qualityReport"]) ? output["qualityReport"] : {};
+  const status: RenderJob["status"] =
+    row.status === "succeeded"
+      ? "completed"
+      : row.status === "failed" || row.status === "blocked"
+        ? "failed"
+        : row.status === "cancelled"
+          ? "cancelled"
+          : row.status === "running"
+            ? progress["stage"] === "validating"
+              ? "validating"
+              : progress["stage"] === "preparing"
+                ? "preparing"
+                : progress["stage"] === "mixing_audio"
+                  ? "mixing_audio"
+                  : progress["stage"] === "concatenating"
+                    ? "concatenating"
+                    : "rendering"
+            : "queued";
+  const scenes =
+    isRecord(input["timeline"]) && Array.isArray(input["timeline"]["scenes"])
+      ? input["timeline"]["scenes"]
+      : [];
+  const findings = Array.isArray(quality["findings"])
+    ? quality["findings"].flatMap((finding) =>
+        isRecord(finding) && typeof finding["details"] === "string"
+          ? [`${String(finding["name"] ?? "QC")}: ${finding["details"]}`]
+          : [],
+      )
+    : [];
+  const qualityStatus = quality["status"];
+  const qualityReport: DurableRenderJob["qualityReport"] =
+    qualityStatus === "PASS" || qualityStatus === "WARN" || qualityStatus === "FAIL"
+      ? {
+          status: qualityStatus,
+          findings,
+          ...(typeof quality["durationSeconds"] === "number"
+            ? { duration: quality["durationSeconds"] }
+            : {}),
+          ...(typeof quality["resolution"] === "string"
+            ? { resolution: quality["resolution"] }
+            : {}),
+          ...(typeof quality["hasAudio"] === "boolean" ? { hasAudio: quality["hasAudio"] } : {}),
+        }
+      : undefined;
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    projectTitle,
+    status,
+    progressPercent:
+      typeof progress["percent"] === "number" && Number.isFinite(progress["percent"])
+        ? Math.min(100, Math.max(0, progress["percent"]))
+        : status === "completed"
+          ? 100
+          : 0,
+    stageMessage:
+      typeof progress["message"] === "string"
+        ? progress["message"]
+        : (row.error_message ??
+          (status === "completed"
+            ? "Render complete and saved to shared storage."
+            : status === "failed"
+              ? "Render failed."
+              : status === "cancelled"
+                ? "Render cancelled."
+                : row.status === "retry_wait"
+                  ? "Render will retry after a temporary failure."
+                  : "Render queued on the production worker.")),
+    ...(scenes.length ? { totalScenes: scenes.length } : {}),
+    ...(outputVideoPath ? { outputVideoPath } : {}),
+    ...(typeof input["renderManifestId"] === "string"
+      ? { renderManifestId: input["renderManifestId"] }
+      : {}),
+    ...(row.error_message ? { error: row.error_message } : {}),
+    createdAt: row.created_at,
+    ...(row.completed_at ? { finishedAt: row.completed_at } : {}),
+    ...(qualityReport ? { qualityReport } : {}),
+    outputDir: "Supabase Storage",
+    updatedAt: row.updated_at,
+  };
 }
 
 export const Route = createFileRoute("/api/render-video")({
@@ -71,21 +207,153 @@ export const Route = createFileRoute("/api/render-video")({
         const action = url.searchParams.get("action") || "status";
         const jobId = url.searchParams.get("jobId");
         const projectId = url.searchParams.get("projectId");
+        const userId = await getAuthenticatedUserId(request);
+        if (userId instanceof Response) return userId;
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
         if (action === "list") {
-          const allJobs = await listRecentJobs();
-          const filtered = projectId ? allJobs.filter((j) => j.projectId === projectId) : allJobs;
-          return Response.json({ ok: true, jobs: filtered });
+          if (!projectId) return jsonError("projectId is required to list render jobs.", 400);
+          const { data: project, error: projectError } = await supabaseAdmin
+            .from("projects")
+            .select("id,title")
+            .eq("id", projectId)
+            .eq("user_id", userId)
+            .maybeSingle();
+          if (projectError)
+            return jsonError(`Could not load render project: ${projectError.message}`, 500);
+          if (!project) return jsonError("Project not found in your account.", 404);
+          const { data: rows, error: jobsError } = await supabaseAdmin
+            .from("production_jobs")
+            .select(
+              "id,project_id,status,progress,input_manifest,output_manifest,error_message,created_at,updated_at,completed_at",
+            )
+            .eq("project_id", projectId)
+            .eq("job_type", "render")
+            .order("created_at", { ascending: false })
+            .limit(25);
+          if (jobsError)
+            return jsonError(`Could not load durable render jobs: ${jobsError.message}`, 503);
+          const storageUrl = process.env["SUPABASE_URL"];
+          if (!storageUrl) return jsonError("Supabase is not configured on the server.", 503);
+          const storageOrigin = new URL(storageUrl).origin;
+          const remoteJobs = await Promise.all(
+            (rows ?? []).map(async (row) => {
+              const output = isRecord(row.output_manifest) ? row.output_manifest : {};
+              const reference = output["outputPath"];
+              let signedUrl: string | undefined;
+              if (typeof reference === "string" && row.status === "succeeded") {
+                const objectPath = resolveOwnedAssetStoragePath(
+                  reference,
+                  storageOrigin,
+                  userId,
+                  projectId,
+                );
+                if (!objectPath || !objectPath.includes("/render-outputs/")) {
+                  throw new Error("Render output is outside the project's private storage.");
+                }
+                const { data, error } = await supabaseAdmin.storage
+                  .from("generated-assets")
+                  .createSignedUrl(objectPath, 3600);
+                if (error || !data) {
+                  throw new Error(
+                    `Could not create a render download link: ${error?.message ?? "No URL returned."}`,
+                  );
+                }
+                signedUrl = data.signedUrl;
+              }
+              return mapDurableRenderJob(row, project.title ?? "Untitled", signedUrl);
+            }),
+          );
+          const localJobs = (await listRecentJobs()).filter((job) => job.projectId === projectId);
+          const knownIds = new Set(remoteJobs.map((job) => job.id));
+          const jobs = [...remoteJobs, ...localJobs.filter((job) => !knownIds.has(job.id))].sort(
+            (left, right) => right.createdAt.localeCompare(left.createdAt),
+          );
+          return Response.json({ ok: true, jobs }, { headers: { "Cache-Control": "no-store" } });
         }
 
         if (!jobId) {
           return jsonError("jobId is required", 400);
         }
 
+        if (
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(jobId)
+        ) {
+          const { data: row, error: jobError } = await supabaseAdmin
+            .from("production_jobs")
+            .select(
+              "id,project_id,status,progress,input_manifest,output_manifest,error_message,created_at,updated_at,completed_at",
+            )
+            .eq("id", jobId)
+            .eq("job_type", "render")
+            .maybeSingle();
+          if (jobError)
+            return jsonError(`Could not load durable render job: ${jobError.message}`, 503);
+          if (row) {
+            const { data: project, error: projectError } = await supabaseAdmin
+              .from("projects")
+              .select("id,title")
+              .eq("id", row.project_id)
+              .eq("user_id", userId)
+              .maybeSingle();
+            if (projectError)
+              return jsonError(`Could not verify render ownership: ${projectError.message}`, 500);
+            if (!project) return jsonError("Render job not found.", 404);
+            const output = isRecord(row.output_manifest) ? row.output_manifest : {};
+            let signedUrl: string | undefined;
+            if (typeof output["outputPath"] === "string" && row.status === "succeeded") {
+              const origin = process.env["SUPABASE_URL"];
+              if (!origin) return jsonError("Supabase is not configured on the server.", 503);
+              const objectPath = resolveOwnedAssetStoragePath(
+                output["outputPath"],
+                new URL(origin).origin,
+                userId,
+                row.project_id,
+              );
+              if (!objectPath || !objectPath.includes("/render-outputs/")) {
+                return jsonError("Render output is outside the project's private storage.", 403);
+              }
+              const { data, error } = await supabaseAdmin.storage
+                .from("generated-assets")
+                .createSignedUrl(objectPath, 3600);
+              if (error || !data) {
+                return jsonError(
+                  `Could not create a render download link: ${error?.message ?? "No URL returned."}`,
+                  503,
+                );
+              }
+              signedUrl = data.signedUrl;
+            }
+            const job = mapDurableRenderJob(row, project.title ?? "Untitled", signedUrl);
+            if (action === "stream" || action === "download") {
+              if (!signedUrl) {
+                return jsonError(
+                  "Render is still processing or has not produced a video yet.",
+                  404,
+                );
+              }
+              return Response.redirect(signedUrl, 302);
+            }
+            if (action === "status") {
+              return Response.json({ ok: true, job }, { headers: { "Cache-Control": "no-store" } });
+            }
+            return jsonError(`Unknown action: ${action}`, 400);
+          }
+        }
+
         const job = await getJobState(jobId);
         if (!job) {
           return jsonError("Job not found", 404);
         }
+        const { data: ownedProject, error: ownedProjectError } = await supabaseAdmin
+          .from("projects")
+          .select("id")
+          .eq("id", job.projectId)
+          .eq("user_id", userId)
+          .maybeSingle();
+        if (ownedProjectError)
+          return jsonError(`Could not verify render ownership: ${ownedProjectError.message}`, 500);
+        if (!ownedProject) return jsonError("Render job not found.", 404);
 
         if (action === "status") {
           return Response.json({ ok: true, job });
@@ -131,42 +399,64 @@ export const Route = createFileRoute("/api/render-video")({
       POST: async ({ request }) => {
         const url = new URL(request.url);
         const action = url.searchParams.get("action");
-        const authorization = request.headers.get("authorization") ?? "";
-        const match = /^Bearer ([^\s,]+)$/.exec(authorization);
-        const token = match?.[1];
-        if (!token) {
-          return jsonError("Authentication token is required.", 401);
-        }
-
-        const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
-        const publishableKey =
-          process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
-        if (!supabaseUrl || !publishableKey) {
-          return jsonError("Supabase is not configured on the server.", 503);
-        }
-
-        const authClient = createClient<Database>(supabaseUrl, publishableKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        });
-
-        const { data: userData, error: userError } = await authClient.auth.getUser(token);
-        const userId = userData?.user?.id;
-        if (userError || typeof userId !== "string") {
-          return jsonError("Session is invalid or expired. Please sign in again.", 401);
-        }
+        const userId = await getAuthenticatedUserId(request);
+        if (userId instanceof Response) return userId;
+        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
         if (action === "cancel") {
           const jobId = url.searchParams.get("jobId");
           if (!jobId) return jsonError("jobId is required to cancel a render.", 400);
+          if (
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(jobId)
+          ) {
+            const { data: row, error: readError } = await supabaseAdmin
+              .from("production_jobs")
+              .select(
+                "id,project_id,status,progress,input_manifest,output_manifest,error_message,created_at,updated_at,completed_at",
+              )
+              .eq("id", jobId)
+              .eq("job_type", "render")
+              .maybeSingle();
+            if (readError) return jsonError(`Could not load render job: ${readError.message}`, 503);
+            if (!row) return jsonError("Render job not found.", 404);
+            const { data: project, error: projectError } = await supabaseAdmin
+              .from("projects")
+              .select("id,title")
+              .eq("id", row.project_id)
+              .eq("user_id", userId)
+              .maybeSingle();
+            if (projectError)
+              return jsonError(`Could not verify render ownership: ${projectError.message}`, 500);
+            if (!project) return jsonError("Render job not found.", 404);
+            const { data, error } = await supabaseAdmin.rpc("cancel_render_production_job", {
+              _job_id: jobId,
+              _user_id: userId,
+            });
+            if (error) return jsonError(`Could not cancel render job: ${error.message}`, 503);
+            if (!data) return jsonError("Render job is not active or not found.", 404);
+            const now = new Date().toISOString();
+            return Response.json({
+              ok: true,
+              job: mapDurableRenderJob(
+                { ...row, status: "cancelled", completed_at: now },
+                project.title ?? "Untitled",
+              ),
+            });
+          }
           const existingJob = await getJobState(jobId);
           if (!existingJob) return jsonError("Job not found.", 404);
-          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          const { data: ownedProject } = await (supabaseAdmin as any)
+          const { data: ownedProject, error: ownedProjectError } = await supabaseAdmin
             .from("projects")
             .select("id")
             .eq("id", existingJob.projectId)
             .eq("user_id", userId)
             .maybeSingle();
+          if (ownedProjectError) {
+            return jsonError(
+              `Could not verify render ownership: ${ownedProjectError.message}`,
+              500,
+            );
+          }
           if (!ownedProject) return jsonError("Not authorized to cancel this render job.", 403);
           const cancelled = await cancelRenderJob(jobId);
           return Response.json({ ok: true, job: cancelled });
@@ -222,7 +512,6 @@ export const Route = createFileRoute("/api/render-video")({
         const visualFinishRaw = formData.get("visualFinish") as string | null;
         const aiMotionGraphics = formData.get("aiMotionGraphics") === "true";
 
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const admin = supabaseAdmin as any;
 
         // Verify project ownership
@@ -614,7 +903,7 @@ export const Route = createFileRoute("/api/render-video")({
         });
         timeline.output_filename = `${renderId}.mp4`;
 
-        const jobId = `job_${randomUUID()}`;
+        const jobId = randomUUID();
         const sceneOrigins = new Map<string, string>();
         for (const scene of rawScenes) {
           const timelineSceneId = scene.id || `scene-${scene.scene_number}`;
@@ -630,8 +919,9 @@ export const Route = createFileRoute("/api/render-video")({
           sceneOrigins.set(timelineSceneId, origin);
         }
 
+        let manifest: Awaited<ReturnType<typeof createRenderManifest>>;
         try {
-          await createRenderManifest({
+          manifest = await createRenderManifest({
             supabase: admin,
             userId,
             jobId,
@@ -646,18 +936,19 @@ export const Route = createFileRoute("/api/render-video")({
           );
         }
 
-        let job;
-        try {
-          job = await createAndRunRenderJob({ timeline, jobId });
-        } catch (error) {
+        const { data: queuedJob, error: queueError } = await admin.rpc(
+          "queue_render_production_job",
+          { _manifest_id: manifest.id, _job_id: jobId },
+        );
+        if (queueError || !isRecord(queuedJob) || typeof queuedJob["jobId"] !== "string") {
           await admin
             .from("render_manifests")
             .update({ status: "failed" })
             .eq("project_id", projectId)
             .eq("job_id", jobId);
           return jsonError(
-            error instanceof Error ? error.message : "Could not start the render job.",
-            500,
+            `Could not queue durable rendering: ${queueError?.message ?? "The queue returned an invalid response."}`,
+            503,
           );
         }
 
@@ -672,9 +963,9 @@ export const Route = createFileRoute("/api/render-video")({
 
         return Response.json({
           ok: true,
-          jobId: job.id,
-          status: job.status,
-          stageMessage: job.stageMessage,
+          jobId: queuedJob["jobId"],
+          status: queuedJob["status"] === "running" ? "rendering" : "queued",
+          stageMessage: "Queued for the durable Node/FFmpeg render worker.",
         });
       },
     },

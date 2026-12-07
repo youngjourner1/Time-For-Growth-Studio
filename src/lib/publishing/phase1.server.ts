@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/integrations/supabase/types";
+import type { Database, Json } from "@/integrations/supabase/types";
 import type { Timeline } from "@/lib/rendering/timeline";
 
 const MAX_REGISTERED_ASSET_BYTES = 50 * 1024 * 1024;
@@ -278,6 +278,32 @@ export async function createRenderManifest({
     timeline,
     prepared.map(({ role, sceneId, checksum }) => ({ role, sceneId, checksum })),
   );
+  const remoteReferences = new Map<string, string>();
+  const assetChecksums: Record<string, string> = {};
+  for (const input of prepared) {
+    const { extension } = detectAssetMime(input.bytes);
+    const storagePath = `${userId}/${timeline.project_id}/registered-assets/${input.checksum}.${extension}`;
+    remoteReferences.set(input.filePath, `storage://generated-assets/${storagePath}`);
+    assetChecksums[storagePath] = input.checksum;
+  }
+  const persistedTimeline = JSON.parse(JSON.stringify(timeline)) as Timeline;
+  for (const scene of persistedTimeline.scenes) {
+    const reference = remoteReferences.get(scene.image_path);
+    if (!reference) throw new Error("Render manifest is missing a scene image reference.");
+    scene.image_path = reference;
+  }
+  for (const track of persistedTimeline.audio_tracks) {
+    const reference = remoteReferences.get(track.file_path);
+    if (!reference) throw new Error("Render manifest is missing an audio track reference.");
+    track.file_path = reference;
+  }
+  const inputManifest = JSON.parse(
+    JSON.stringify({
+      version: 1,
+      timeline: persistedTimeline,
+      assetChecksums,
+    }),
+  ) as Json;
   const created = await supabase
     .from("render_manifests")
     .insert({
@@ -285,6 +311,7 @@ export async function createRenderManifest({
       job_id: jobId,
       status: "preparing",
       input_hash: inputHash,
+      input_manifest: inputManifest,
     })
     .select("id")
     .single();

@@ -1,11 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { createClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 import { getDefaultExportBaseDir, getJobState } from "@/lib/rendering/worker";
+import { resolveOwnedAssetStoragePath } from "@/lib/rendering/asset-path";
 import { getBlockingPublishIssues, getProjectPublishBlockers } from "@/lib/publishing/gates";
 import {
   getRenderRightsManifestHash,
@@ -91,33 +97,91 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
         }
 
         const job = await getJobState(body.jobId);
-        if (!job || job.projectId !== body.projectId) {
-          return jsonError("Render job not found for this project.", 404);
+        let renderManifestId = job?.renderManifestId;
+        let resolvedVideoPath: string | null = null;
+        let remoteOutputPath: string | null = null;
+        let expectedOutputHash: string | null = null;
+        if (job) {
+          if (job.projectId !== body.projectId) {
+            return jsonError("Render job not found for this project.", 404);
+          }
+          if (job.status !== "completed" || !job.outputVideoPath) {
+            return jsonError("Render job must finish before publishing to YouTube.", 400);
+          }
+          const baseDir = path.resolve(getDefaultExportBaseDir());
+          resolvedVideoPath = path.resolve(job.outputVideoPath);
+          if (!resolvedVideoPath.startsWith(baseDir + path.sep)) {
+            return jsonError("Rendered video path is outside the export workspace.", 400);
+          }
+        } else {
+          const { data: durableJob, error: durableJobError } = await admin
+            .from("production_jobs")
+            .select("id,project_id,status,input_manifest,output_manifest")
+            .eq("id", body.jobId)
+            .eq("job_type", "render")
+            .maybeSingle();
+          if (durableJobError) {
+            return jsonError(`Could not load durable render job: ${durableJobError.message}`, 503);
+          }
+          if (!durableJob || durableJob.project_id !== body.projectId) {
+            return jsonError("Render job not found for this project.", 404);
+          }
+          if (durableJob.status !== "succeeded" || !durableJob.output_manifest) {
+            return jsonError("Render job must finish before publishing to YouTube.", 400);
+          }
+          const outputManifest = durableJob.output_manifest;
+          if (
+            typeof outputManifest !== "object" ||
+            outputManifest === null ||
+            Array.isArray(outputManifest)
+          ) {
+            return jsonError("Durable render output manifest is invalid.", 503);
+          }
+          const remoteManifest = outputManifest as Record<string, unknown>;
+          renderManifestId =
+            typeof remoteManifest["renderManifestId"] === "string"
+              ? remoteManifest["renderManifestId"]
+              : undefined;
+          remoteOutputPath =
+            typeof remoteManifest["outputPath"] === "string" ? remoteManifest["outputPath"] : null;
+          expectedOutputHash =
+            typeof remoteManifest["outputHash"] === "string" ? remoteManifest["outputHash"] : null;
         }
-        if (job.status !== "completed" || !job.outputVideoPath) {
-          return jsonError("Render job must finish before publishing to YouTube.", 400);
+        if (!renderManifestId) {
+          return jsonError("Render manifest is missing from this job.", 503);
         }
         const { data: manifest, error: manifestError } = await admin
           .from("render_manifests")
-          .select("id,status,output_hash,technical_qc_status")
+          .select("id,status,output_hash,output_path,technical_qc_status")
           .eq("project_id", body.projectId)
-          .eq("job_id", body.jobId)
+          .eq("id", renderManifestId)
           .maybeSingle();
-        if (manifestError || !manifest || manifest.id !== job.renderManifestId) {
+        if (
+          manifestError ||
+          !manifest ||
+          manifest.id !== renderManifestId ||
+          manifest.status !== "completed"
+        ) {
           return jsonError(
             `Render manifest is missing or unavailable. Apply migrations 0007 and 0008 before publishing${manifestError?.message ? `: ${manifestError.message}` : "."}`,
             503,
           );
         }
 
-        const baseDir = path.resolve(getDefaultExportBaseDir());
-        const resolvedVideoPath = path.resolve(job.outputVideoPath);
-        if (!resolvedVideoPath.startsWith(baseDir + path.sep)) {
-          return jsonError("Rendered video path is outside the export workspace.", 400);
-        }
-        const outputHash = await hashFile(resolvedVideoPath);
-        if (manifest.status !== "completed" || manifest.output_hash !== outputHash) {
-          return jsonError("Rendered output does not match its completed manifest.", 409);
+        if (resolvedVideoPath) {
+          const outputHash = await hashFile(resolvedVideoPath);
+          if (manifest.output_hash !== outputHash) {
+            return jsonError("Rendered output does not match its completed manifest.", 409);
+          }
+        } else {
+          if (
+            !remoteOutputPath ||
+            !expectedOutputHash ||
+            manifest.output_path !== remoteOutputPath ||
+            manifest.output_hash !== expectedOutputHash
+          ) {
+            return jsonError("Stored render does not match its completed manifest.", 409);
+          }
         }
 
         let thumbnailBytes:
@@ -356,7 +420,40 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
           );
         }
 
+        let remoteTempDir: string | undefined;
         try {
+          if (remoteOutputPath) {
+            const supabaseOrigin = new URL(supabaseUrl).origin;
+            const objectPath = resolveOwnedAssetStoragePath(
+              remoteOutputPath,
+              supabaseOrigin,
+              userId,
+              body.projectId,
+            );
+            if (!objectPath || !objectPath.includes("/render-outputs/")) {
+              throw new Error("Stored render is outside the project's private output storage.");
+            }
+            const { data: videoBlob, error: videoDownloadError } = await admin.storage
+              .from("generated-assets")
+              .download(objectPath);
+            if (videoDownloadError || !videoBlob) {
+              throw new Error(
+                `Could not download the completed render: ${videoDownloadError?.message ?? "Storage returned no file."}`,
+              );
+            }
+            remoteTempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tfg-publish-render-"));
+            resolvedVideoPath = path.join(remoteTempDir, "render.mp4");
+            await pipeline(
+              Readable.fromWeb(videoBlob.stream() as unknown as NodeReadableStream<Uint8Array>),
+              createWriteStream(resolvedVideoPath, { flags: "wx" }),
+            );
+            if ((await hashFile(resolvedVideoPath)) !== expectedOutputHash) {
+              throw new Error("Downloaded render does not match the immutable output checksum.");
+            }
+          }
+          if (!resolvedVideoPath) {
+            throw new Error("Completed render file is unavailable.");
+          }
           const { publishLocalVideoToYoutube } = await import("@/lib/youtube.server");
           const result = await publishLocalVideoToYoutube(userId, resolvedVideoPath, {
             title: body.title,
@@ -416,6 +513,17 @@ export const Route = createFileRoute("/api/youtube/publish-render")({
             );
           }
           return jsonError(message, 502);
+        } finally {
+          if (remoteTempDir) {
+            try {
+              await fs.rm(remoteTempDir, { recursive: true, force: true });
+            } catch (cleanupError) {
+              console.error(
+                "[youtube-publish] Could not remove temporary render download:",
+                cleanupError instanceof Error ? cleanupError.message : "Unexpected error.",
+              );
+            }
+          }
         }
       },
     },

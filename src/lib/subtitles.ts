@@ -1,4 +1,4 @@
-import type { CaptionWord } from "@/lib/rendering/timeline";
+import type { CaptionWord } from "./rendering/timeline.ts";
 
 export type SubtitleCue = {
   index: number;

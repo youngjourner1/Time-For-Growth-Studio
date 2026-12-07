@@ -256,6 +256,7 @@ export type Database = {
           created_at: string;
           id: string;
           input_hash: string;
+          input_manifest: Json;
           job_id: string;
           output_hash: string | null;
           output_path: string | null;
@@ -689,7 +690,10 @@ export type Database = {
         {
           created_at: string;
           dst_resolution: string;
+          error_message: string | null;
+          failure_notified_at: string | null;
           id: string;
+          job_id: string | null;
           mission_id: string | null;
           occurrence_key: string;
           processed_at: string | null;
@@ -758,12 +762,7 @@ export type Database = {
           stage: string | null;
           user_id: string;
         },
-        | "event_key"
-        | "event_name"
-        | "job_id"
-        | "project_id"
-        | "run_id"
-        | "user_id"
+        "event_key" | "event_name" | "job_id" | "project_id" | "run_id" | "user_id"
       >;
       production_runs: TypedTable<
         {
@@ -798,6 +797,7 @@ export type Database = {
           lease_until: string | null;
           max_attempts: number;
           output_manifest: Json | null;
+          progress: Json;
           project_id: string;
           retry_policy: Json;
           run_id: string;
@@ -1304,6 +1304,8 @@ export type Database = {
       materialize_calendar_occurrence: {
         Args: {
           _dst_resolution: string;
+          _input_hash: string;
+          _input_manifest: Json;
           _local_date: string;
           _local_time: string;
           _now?: string;
@@ -1314,6 +1316,48 @@ export type Database = {
         };
         Returns: Json;
       };
+      record_calendar_occurrence_failure: {
+        Args: {
+          _dst_resolution: string;
+          _error_message: string;
+          _local_date: string;
+          _local_time: string;
+          _occurrence_key: string;
+          _scheduled_at: string | null;
+          _slot_id: string;
+          _timezone: string;
+        };
+        Returns: undefined;
+      };
+      claim_production_job: {
+        Args: {
+          _lease_seconds?: number;
+          _project_id: string;
+          _worker_id: string;
+        };
+        Returns: Json;
+      };
+      claim_render_production_job: {
+        Args: {
+          _lease_seconds?: number;
+          _worker_id: string;
+        };
+        Returns: Json;
+      };
+      queue_render_production_job: {
+        Args: {
+          _job_id: string;
+          _manifest_id: string;
+        };
+        Returns: Json;
+      };
+      cancel_render_production_job: {
+        Args: {
+          _job_id: string;
+          _user_id: string;
+        };
+        Returns: boolean;
+      };
       complete_production_job: {
         Args: {
           _attempt_id: string;
@@ -1323,6 +1367,12 @@ export type Database = {
           _worker_id: string;
         };
         Returns: undefined;
+      };
+      fail_exhausted_production_job: {
+        Args: {
+          _project_id: string;
+        };
+        Returns: boolean;
       };
       record_production_job_failure: {
         Args: {

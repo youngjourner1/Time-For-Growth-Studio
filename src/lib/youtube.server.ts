@@ -712,8 +712,7 @@ export async function getYoutubeAnalytics(userId: string, youtubeChannelId?: str
     ids: `channel==${connection.channel_id}`,
     startDate: formatDate(start),
     endDate: formatDate(end),
-    metrics:
-      "views,estimatedMinutesWatched,subscribersGained,impressions,impressionsClickThroughRate,averageViewDuration,likes,comments",
+    metrics: "views,estimatedMinutesWatched,subscribersGained,averageViewDuration,likes,comments",
     dimensions: "day",
     sort: "day",
   }).toString();

@@ -76,6 +76,16 @@ test("analytics snapshots retain measured fields and use a stable six-hour idemp
   assert.equal(first[0]?.average_view_duration_seconds, 150);
   assert.equal(first[0]?.snapshot_key, duplicate[0]?.snapshot_key);
   assert.notEqual(first[0]?.snapshot_key, nextBucket[0]?.snapshot_key);
+
+  const withoutReachMetrics = buildAnalyticsSnapshotRows({
+    ...input,
+    report: {
+      columnHeaders: [{ name: "day" }, { name: "views" }],
+      rows: [["2025-01-27", 42]],
+    },
+  });
+  assert.equal(withoutReachMetrics[0]?.impressions, null);
+  assert.equal(withoutReachMetrics[0]?.impressions_ctr, null);
 });
 
 test("YouTube upload status carries the explicit synthetic-media disclosure", () => {
