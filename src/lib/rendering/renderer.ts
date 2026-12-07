@@ -9,16 +9,16 @@ import type {
   Timeline,
   TimelineScene,
   VisualFinish,
-} from "./timeline";
-import { generateProceduralSfxFiles, mixAudioTracks } from "./audio";
+} from "./timeline.ts";
+import { generateProceduralSfxFiles, mixAudioTracks } from "./audio.ts";
 import {
   buildVisualFinishFilter,
   getSceneCacheKey,
   mapConcurrentOrdered,
-} from "./render-helpers";
-import { resolveSceneAnimation } from "./animation-spec";
+} from "./render-helpers.ts";
+import { resolveSceneAnimation } from "./animation-spec.ts";
 
-export { buildVisualFinishFilter, getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers";
+export { buildVisualFinishFilter, getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers.ts";
 
 const execFileAsync = promisify(execFile);
 
