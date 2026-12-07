@@ -685,6 +685,28 @@ export type Database = {
         },
         "user_id" | "local_time" | "timezone" | "mission_template"
       >;
+      calendar_occurrences: TypedTable<
+        {
+          created_at: string;
+          dst_resolution: string;
+          id: string;
+          mission_id: string | null;
+          occurrence_key: string;
+          processed_at: string | null;
+          scheduled_at: string | null;
+          scheduled_local_date: string;
+          scheduled_local_time: string;
+          slot_id: string;
+          status: string;
+          timezone: string;
+        },
+        | "slot_id"
+        | "occurrence_key"
+        | "scheduled_local_date"
+        | "scheduled_local_time"
+        | "timezone"
+        | "dst_resolution"
+      >;
       notifications: TypedTable<
         {
           created_at: string;
