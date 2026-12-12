@@ -8,36 +8,10 @@ type ServerEntry = {
 };
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
-let schedulerStarted = false;
-
 function ensureInProcessScheduler() {
-  if (schedulerStarted) return;
-  if (process.env["ENABLE_IN_PROCESS_SCHEDULER"] !== "true") return;
-  schedulerStarted = true;
-
-  const intervalMs = Math.max(
-    15_000,
-    Number(process.env["IN_PROCESS_SCHEDULER_INTERVAL_MS"]) || 60_000,
-  );
-  let tickInFlight = false;
-
-  const runTick = async () => {
-    if (tickInFlight) return;
-    tickInFlight = true;
-    try {
-      const { runPipelineTick } = await import("./lib/pipeline-tick.server");
-      await runPipelineTick();
-    } catch (error) {
-      console.error("[in-process-scheduler] Tick failed:", error);
-    } finally {
-      tickInFlight = false;
-    }
-  };
-
-  console.info(`[in-process-scheduler] Enabled (${intervalMs}ms interval).`);
-  const timer = setInterval(() => void runTick(), intervalMs);
-  if (typeof timer.unref === "function") timer.unref();
-  void runTick();
+  void import("./lib/in-process-scheduler.server").then(({ startInProcessScheduler }) => {
+    startInProcessScheduler();
+  });
 }
 
 async function getServerEntry(): Promise<ServerEntry> {

@@ -14,9 +14,12 @@ Time For Growth Hub is a React/TanStack application with a Supabase-backed AI vi
 ```sh
 cp .env.example .env
 # Fill in your own values in .env; never commit this file.
+# For the local app scheduler, set ENABLE_IN_PROCESS_SCHEDULER=true in .env.
 npm install
 npm run dev
 ```
+
+Keep this app process running for local autonomous calendar and pipeline execution. `npm run dev` starts Vite/TanStack, then the server starts one in-process scheduler on the first app request. Set `ENABLE_IN_PROCESS_SCHEDULER=true` and optionally `IN_PROCESS_SCHEDULER_INTERVAL_MS=60000`; the local scheduler immediately runs one calendar-and-pipeline cycle, serializes overlapping ticks, and ignores values below 15 seconds. It is guarded so duplicate server-module initialization creates only one scheduler instance. This scheduler does not start or replace the separate local FFmpeg render worker.
 
 Useful checks:
 
@@ -29,6 +32,13 @@ npm run build
 ## Environment variables
 
 See [`.env.example`](./.env.example) for the variable names. `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and their `VITE_` counterparts point to the same Supabase project. `SUPABASE_SERVICE_ROLE_KEY` is privileged and must exist only in server-side environment variables. Provider keys are optional individually, but at least one writing provider must be configured. This app does not send AI requests to Lovable. Never expose provider keys or the service-role key through `VITE_` variables.
+
+Local scheduler configuration:
+
+- `ENABLE_IN_PROCESS_SCHEDULER=true` enables calendar and pipeline ticks while this app server is running. `false` disables them; external cron or `pg_cron` should be used instead.
+- `IN_PROCESS_SCHEDULER_INTERVAL_MS=60000` controls the tick interval. The server applies a 15-second minimum and defaults to 60 seconds.
+- `USER_SECRETS_ENCRYPTION_KEY` must be a stable base64-encoded 32-byte key before saving user-provided AI or YouTube API secrets. Back it up; changing or losing it prevents decrypting saved secrets.
+- `WIKIMEDIA_USER_AGENT` must identify the application and provide an operator support URL or email before Wikimedia research use.
 
 ## Database setup
 
@@ -59,7 +69,7 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 ## Background processing
 
-For local development, `npm run dev` starts an in-process scheduler that checks for queued projects immediately and then every five seconds, so new projects and retries are picked up quickly. Keep the local server running; projects continue processing when you close the browser. The browser only polls progress. This local scheduler uses the Supabase service-role key already configured in `.env`; it does not require `CRON_SECRET`.
+For local development, set `ENABLE_IN_PROCESS_SCHEDULER=true` before starting `npm run dev`. The app server starts one guarded in-process scheduler that runs both calendar and pipeline ticks immediately and at `IN_PROCESS_SCHEDULER_INTERVAL_MS` (default `60000`, minimum `15000`). Keep the app server running; projects continue processing when you close the browser. The browser only polls progress. This local scheduler uses the Supabase service-role key already configured in `.env`; it does not require `CRON_SECRET`. If you run a separate external cron scheduler, leave `ENABLE_IN_PROCESS_SCHEDULER=false` to avoid duplicate processing.
 
 For a remote deployment, either configure an external scheduler (cron/GitHub Actions/Supabase `pg_cron`) to `POST` to `/api/public/hooks/pipeline-tick` with the header:
 

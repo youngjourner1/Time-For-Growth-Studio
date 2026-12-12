@@ -10,10 +10,24 @@ export const Route = createFileRoute("/api/public/hooks/pipeline-tick")({
         const authFailure = await authenticateCronRequest(request);
         if (authFailure) return authFailure;
 
-        const { runPipelineTick } = await import("@/lib/pipeline-tick.server");
+        const [{ runCalendarTick }, { runPipelineTick }] = await Promise.all([
+          import("@/lib/calendar-tick.server"),
+          import("@/lib/pipeline-tick.server"),
+        ]);
         try {
-          const result = await runPipelineTick();
-          return Response.json(result);
+          let calendarResult: { processed: number; errors: number };
+          try {
+            calendarResult = await runCalendarTick();
+          } catch (error) {
+            console.error("[pipeline-tick] Could not process calendar slots.", error);
+            calendarResult = { processed: 0, errors: 1 };
+          }
+          const pipelineResult = await runPipelineTick();
+          return Response.json({
+            calendarSlotsProcessed: calendarResult.processed,
+            calendarSlotErrors: calendarResult.errors,
+            ...pipelineResult,
+          });
         } catch (error) {
           console.error("[pipeline-tick] Could not process runnable projects.", error);
           return Response.json({ error: "Could not process runnable projects." }, { status: 500 });
