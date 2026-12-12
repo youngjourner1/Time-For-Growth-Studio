@@ -47,6 +47,16 @@ type Playlist = {
   status?: { privacyStatus?: "private" | "unlisted" | "public" };
 };
 
+type VideoPerformanceSummary = {
+  videoId: string;
+  views: number;
+  estimatedMinutesWatched: number;
+  averageViewDurationSeconds: number;
+  likes: number;
+  comments: number;
+  subscribersGained: number;
+};
+
 type Dashboard = {
   channel: {
     id: string;
@@ -57,6 +67,7 @@ type Dashboard = {
   videos: Video[];
   playlists: Playlist[];
   analytics: { columnHeaders?: Array<{ name?: string }>; rows?: unknown[][] };
+  videoAnalytics?: VideoPerformanceSummary[];
 };
 
 function encodeMetadata(value: unknown): string {
@@ -848,9 +859,73 @@ export function YoutubeConnectionSection() {
                 ))}
               </div>
               <p className="text-xs text-muted-foreground">
-                Thumbnail impressions and click-through rate are not available through this YouTube
-                Analytics query. Other channel analytics are shown above.
+                Thumbnail impressions and click-through rate are not exposed by this YouTube
+                Analytics endpoint. Daily channel and per-video telemetry are synced into your
+                analytics snapshots automatically.
               </p>
+
+              {(dashboard.videoAnalytics?.length ?? 0) > 0 && (
+                <div className="grid gap-2 rounded-lg border border-border p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider">
+                      Top Performing Videos &amp; Hook Telemetry (28 Days)
+                    </h3>
+                    <span className="text-[11px] text-muted-foreground">
+                      Sorted by views · saved to analytics snapshots
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border text-[11px] text-muted-foreground">
+                          <th className="py-1.5 pr-3 font-medium">Title / Video</th>
+                          <th className="py-1.5 px-2 font-medium text-right">Views</th>
+                          <th className="py-1.5 px-2 font-medium text-right">Watch Min</th>
+                          <th className="py-1.5 px-2 font-medium text-right">Avg Dur</th>
+                          <th className="py-1.5 px-2 font-medium text-right">Likes</th>
+                          <th className="py-1.5 pl-2 font-medium text-right">Subs</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {dashboard.videoAnalytics!.slice(0, 10).map((item) => {
+                          const matchedVideo = dashboard.videos.find((v) => v.id === item.videoId);
+                          const mins = Math.floor(item.averageViewDurationSeconds / 60);
+                          const secs = Math.round(item.averageViewDurationSeconds % 60);
+                          return (
+                            <tr key={item.videoId}>
+                              <td className="py-1.5 pr-3 max-w-[300px] truncate font-medium">
+                                <a
+                                  href={`https://youtu.be/${item.videoId}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="hover:underline"
+                                >
+                                  {matchedVideo?.snippet?.title || item.videoId}
+                                </a>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono">
+                                {item.views.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono">
+                                {Math.round(item.estimatedMinutesWatched).toLocaleString()}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono">
+                                {mins}m {secs}s
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono">
+                                {item.likes.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 pl-2 text-right font-mono">
+                                +{item.subscribersGained.toLocaleString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="grid gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wider">

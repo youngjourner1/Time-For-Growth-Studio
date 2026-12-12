@@ -20,8 +20,10 @@ import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedYoutubeRouteImport } from './routes/_authenticated/youtube'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
+import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiMediaUploadRouteImport } from './routes/api/media-upload'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
+import { Route as ApiSaveThumbnailRouteImport } from './routes/api/save-thumbnail'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
 import { Route as ApiYoutubePublishRenderRouteImport } from './routes/api/youtube/publish-render'
 import { Route as ApiYoutubeThumbnailRouteImport } from './routes/api/youtube/thumbnail'
@@ -84,6 +86,11 @@ const ApiGenerateMusicRoute = ApiGenerateMusicRouteImport.update({
   path: '/api/generate-music',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHealthRoute = ApiHealthRouteImport.update({
+  id: '/api/health',
+  path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMediaUploadRoute = ApiMediaUploadRouteImport.update({
   id: '/api/media-upload',
   path: '/api/media-upload',
@@ -92,6 +99,11 @@ const ApiMediaUploadRoute = ApiMediaUploadRouteImport.update({
 const ApiRenderVideoRoute = ApiRenderVideoRouteImport.update({
   id: '/api/render-video',
   path: '/api/render-video',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSaveThumbnailRoute = ApiSaveThumbnailRouteImport.update({
+  id: '/api/save-thumbnail',
+  path: '/api/save-thumbnail',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedProjectsIdRoute = AuthenticatedProjectsIdRouteImport.update({
@@ -142,8 +154,10 @@ export interface FileRoutesByFullPath {
   '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
+  '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -163,8 +177,10 @@ export interface FileRoutesByTo {
   '/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
+  '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -186,8 +202,10 @@ export interface FileRoutesById {
   '/_authenticated/youtube': typeof AuthenticatedYoutubeRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
+  '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
@@ -209,8 +227,10 @@ export interface FileRouteTypes {
     | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/health'
     | '/api/media-upload'
     | '/api/render-video'
+    | '/api/save-thumbnail'
     | '/projects/$id'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
@@ -230,8 +250,10 @@ export interface FileRouteTypes {
     | '/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/health'
     | '/api/media-upload'
     | '/api/render-video'
+    | '/api/save-thumbnail'
     | '/projects/$id'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
@@ -252,8 +274,10 @@ export interface FileRouteTypes {
     | '/_authenticated/youtube'
     | '/api/generate-image'
     | '/api/generate-music'
+    | '/api/health'
     | '/api/media-upload'
     | '/api/render-video'
+    | '/api/save-thumbnail'
     | '/_authenticated/projects/$id'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
@@ -269,8 +293,10 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRoute
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
   ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
+  ApiHealthRoute: typeof ApiHealthRoute
   ApiMediaUploadRoute: typeof ApiMediaUploadRoute
   ApiRenderVideoRoute: typeof ApiRenderVideoRoute
+  ApiSaveThumbnailRoute: typeof ApiSaveThumbnailRoute
   ApiYoutubePublishRenderRoute: typeof ApiYoutubePublishRenderRoute
   ApiYoutubeThumbnailRoute: typeof ApiYoutubeThumbnailRoute
   ApiYoutubeUploadRoute: typeof ApiYoutubeUploadRoute
@@ -358,6 +384,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGenerateMusicRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/health': {
+      id: '/api/health'
+      path: '/api/health'
+      fullPath: '/api/health'
+      preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/media-upload': {
       id: '/api/media-upload'
       path: '/api/media-upload'
@@ -370,6 +403,13 @@ declare module '@tanstack/react-router' {
       path: '/api/render-video'
       fullPath: '/api/render-video'
       preLoaderRoute: typeof ApiRenderVideoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/save-thumbnail': {
+      id: '/api/save-thumbnail'
+      path: '/api/save-thumbnail'
+      fullPath: '/api/save-thumbnail'
+      preLoaderRoute: typeof ApiSaveThumbnailRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/projects/$id': {
@@ -453,8 +493,10 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRoute,
   ApiGenerateImageRoute: ApiGenerateImageRoute,
   ApiGenerateMusicRoute: ApiGenerateMusicRoute,
+  ApiHealthRoute: ApiHealthRoute,
   ApiMediaUploadRoute: ApiMediaUploadRoute,
   ApiRenderVideoRoute: ApiRenderVideoRoute,
+  ApiSaveThumbnailRoute: ApiSaveThumbnailRoute,
   ApiYoutubePublishRenderRoute: ApiYoutubePublishRenderRoute,
   ApiYoutubeThumbnailRoute: ApiYoutubeThumbnailRoute,
   ApiYoutubeUploadRoute: ApiYoutubeUploadRoute,

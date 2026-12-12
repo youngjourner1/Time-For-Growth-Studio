@@ -1,0 +1,8 @@
+node_modules
+.output
+.wrangler
+.env
+.env.*
+!.env.example
+.git
+dist

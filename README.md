@@ -96,7 +96,7 @@ The Render tab can also generate a 30-second instrumental soundtrack with the co
 Apply `0011_asset_ingestion_and_rights_review.sql` after migrations `0007`–`0010` to enable asset approval enforcement. Sources & Rights offers Openverse and Wikimedia Commons image search, private image uploads (50 MB maximum), project media inventory, scene links, attribution previews, and a human rights-review form. Provider results are references, not permission to use an image. The user must obtain the image from its source page; the server does not download arbitrary provider URLs. Uploads are stored in the private `generated-assets` bucket, checksummed, linked to the selected scene, and remain unapproved until the human review passes the server-side rights checks. Identical images in a project reuse the checksum-matched media record.
 Apply `0012_growth_policy_observability.sql` after `0011` to enable immutable, versioned channel strategy profiles, append-only content-policy reviews, rights/publishing audit events, and YouTube analytics snapshots. Configure channel strategy under Channels & DNA; it informs content generation while keeping the engine universal. Advisory QC warnings no longer block a render by themselves; deterministic failures and server-side research, rights, quality, and publish gates remain blockers. Public/unlisted publishing still requires a user-approved final render. The publish form requires an explicit realistic synthetic-media disclosure decision, which is included in the immutable YouTube metadata manifest.
 Set server-only `USER_SECRETS_ENCRYPTION_KEY` to a base64-encoded random 32-byte key before saving new user-provided AI or YouTube Data API keys. Never use a `VITE_` prefix or commit the key. Legacy plaintext keys remain readable for migration compatibility and are encrypted when settings are next saved; rotate or re-enter saved keys if the encryption key is lost.
-YouTube analytics snapshots currently capture daily channel-level views, watch time, subscriber change, impressions, impression CTR, average view duration, likes, and comments. The schema reserves video-level title/thumbnail attribution, audience-retention points, and traffic-source breakdowns, but these are not yet populated. Analytics API availability and metric permissions depend on the linked account.
+YouTube analytics snapshots capture both daily channel-level metrics and per-video 28-day metrics (`views`, `estimatedMinutesWatched`, `averageViewDuration`, `likes`, `comments`, `subscribersGained`). Audience-retention points and traffic-source breakdowns remain reserved for future expansion. Analytics API availability and metric permissions depend on the linked account.
 
 The initial compositor remains the existing FFmpeg renderer; no Remotion or Motion Canvas package is installed. Remotion's separate licensing requirements are a reason to evaluate it before adoption, not to bundle it alongside another compositor. The scene animation router supports the current image-motion and motion-graphics path, with explicit FFmpeg fallback for unsupported 3D/Lottie/AI-video requests. Render requests now persist their timeline and checksummed inputs in Supabase Storage, queue a durable database job, and are processed by a separate Node worker. Run `npm run worker:render` on a persistent Node host with `ffmpeg` and `ffprobe` installed and `SUPABASE_URL` plus `SUPABASE_SERVICE_ROLE_KEY` injected into the worker environment. The browser only polls status; job leases recover after worker restarts, while completed MP4s are stored in the private `generated-assets` bucket. Deploy the worker as a supervised service and apply migrations through `0016` before enabling render requests. Fixed-FPS checks, audio peak/clipping checks, preview frames, and technical QC are recorded. Optional local whisper.cpp SRT alignment is enabled by setting `WHISPER_CPP_BINARY` and an absolute `WHISPER_CPP_MODEL` path in the app server environment; set `WHISPER_CPP_LANGUAGE` only when a specific language is required. Without those settings or saved captions, timing falls back to narration-based estimates.
 
@@ -115,9 +115,19 @@ The evidence-and-rights foundation adds source snapshots, stable claims, claim-e
 - The `generated-assets` bucket is private. The application returns short-lived signed image URLs only after checking project access; do not make this bucket public unless you intentionally want all generated images to be anonymously readable.
 - Apply migrations to a staging Supabase project and verify auth, scheduler authentication, image generation, resume-after-failure, and archive downloads before production rollout.
 
-## Standalone Studio & Deployment
+## Standalone Studio & Docker Self-Hosting
 
 This application runs standalone on Node.js 22+ with Supabase Auth/PostgreSQL and FFmpeg, without requiring external Lovable or CapCut tooling.
+
+To run the full studio (`web` with `ENABLE_IN_PROCESS_SCHEDULER=true`, FFmpeg, Edge-TTS, and `/api/health`) alongside the durable `render-worker` container:
+
+```sh
+cp .env.example .env
+# Fill in SUPABASE_*, provider keys, and OAuth secrets in .env
+docker compose up --build
+```
+
+The web studio listens on `http://localhost:8080` and exposes `GET /api/health` for container healthchecks.
 
 ## Free-first AI and short-form production
 

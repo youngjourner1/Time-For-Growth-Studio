@@ -507,6 +507,28 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           );
         if (res.done) {
           if (activeJob) await finishProductionJob(workerContext, activeJob);
+          if (!res.note.includes("Voiceover")) {
+            try {
+              const { queueAutoVoiceoverAndRenderIfEnabled } = await import(
+                "./auto-production.server"
+              );
+              const autoResult = await queueAutoVoiceoverAndRenderIfEnabled(
+                workerContext,
+                projectId,
+              );
+              if (autoResult?.note) {
+                await workerContext.supabase
+                  .from("projects")
+                  .update({ bg_note: autoResult.note })
+                  .eq("id", projectId);
+              }
+            } catch (autoErr) {
+              console.warn(
+                "[background] Optional auto-voiceover/render handoff skipped:",
+                autoErr instanceof Error ? autoErr.message : "Unexpected error.",
+              );
+            }
+          }
           return;
         }
       } catch (err) {

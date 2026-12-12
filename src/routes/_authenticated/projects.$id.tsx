@@ -38,6 +38,7 @@ import {
 import { listNichePacks } from "@/lib/research/niche-packs";
 import { ProjectMediaRightsPanel } from "@/components/ProjectMediaRightsPanel";
 import { ProductionEventsPanel } from "@/components/ProductionEventsPanel";
+import { ThumbnailOverlayEditor } from "@/components/ThumbnailOverlayEditor";
 
 export const Route = createFileRoute("/_authenticated/projects/$id")({
   head: () => ({
@@ -481,6 +482,7 @@ function Workspace() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [editingThumbnailId, setEditingThumbnailId] = useState<string | null>(null);
 
   const saveScript = useServerFn(updateScript);
   const saveMeta = useServerFn(updateMetadata);
@@ -1741,19 +1743,55 @@ function Workspace() {
                   {thumbnail.status} · {thumbnail.emotional_angle ?? "Thumbnail concept"}
                 </p>
                 {thumbnail.image_url && (
-                  <a
-                    href={thumbnail.image_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-3 block max-w-3xl"
-                  >
-                    <img
-                      src={thumbnail.image_url}
-                      alt={thumbnail.concept ?? "Generated YouTube thumbnail"}
-                      loading="lazy"
-                      className="w-full rounded-lg border border-border object-cover"
-                    />
-                  </a>
+                  <div className="mt-3 space-y-2">
+                    <a
+                      href={thumbnail.image_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block max-w-3xl"
+                    >
+                      <img
+                        src={thumbnail.image_url}
+                        alt={thumbnail.concept ?? "Generated YouTube thumbnail"}
+                        loading="lazy"
+                        className="w-full rounded-lg border border-border object-cover"
+                      />
+                    </a>
+                    {thumbnail.status === "COMPLETED" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingThumbnailId(
+                            editingThumbnailId === thumbnail.id ? null : thumbnail.id,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-semibold hover:bg-accent"
+                      >
+                        {editingThumbnailId === thumbnail.id
+                          ? "Close Text Overlay Editor"
+                          : "Add Text Overlay"}
+                      </button>
+                    )}
+                    {editingThumbnailId === thumbnail.id && (
+                      <ThumbnailOverlayEditor
+                        projectId={id}
+                        thumbnailId={thumbnail.id}
+                        suggestedTexts={[
+                          ...(Array.isArray(thumbnail.suggested_text)
+                            ? thumbnail.suggested_text.filter(
+                                (item: unknown): item is string => typeof item === "string",
+                              )
+                            : []),
+                          ...(metadata?.selected_title ? [metadata.selected_title] : []),
+                        ]}
+                        onClose={() => setEditingThumbnailId(null)}
+                        onSaved={() => {
+                          setEditingThumbnailId(null);
+                          void qc.invalidateQueries({ queryKey: ["project", id] });
+                        }}
+                      />
+                    )}
+                  </div>
                 )}
                 <p className="mt-2 text-sm">{thumbnail.concept}</p>
                 <p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">

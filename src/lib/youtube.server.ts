@@ -8,7 +8,12 @@ import {
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { isYoutubeVisibilityPromotion } from "@/lib/publishing/gates";
 import { buildYoutubeUploadStatus } from "@/lib/publishing/youtube-status";
-import { buildAnalyticsSnapshotRows } from "@/lib/growth/analytics-snapshots";
+import {
+  buildAnalyticsSnapshotRows,
+  buildVideoAnalyticsSnapshotRows,
+  parseVideoAnalyticsRows,
+  type VideoPerformanceSummary,
+} from "@/lib/growth/analytics-snapshots";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -613,7 +618,7 @@ async function youtubeRequest<T>(
 export async function getYoutubeDashboard(userId: string, youtubeChannelId?: string) {
   const connection = await getTargetConnection(userId, youtubeChannelId);
 
-  const [channelData, playlistData, analytics] = await Promise.all([
+  const [channelData, playlistData, analytics, videoAnalytics] = await Promise.all([
     youtubeRequest<{
       items?: Array<{
         statistics?: Record<string, string>;
@@ -644,6 +649,7 @@ export async function getYoutubeDashboard(userId: string, youtubeChannelId?: str
       connection.channel_id,
     ),
     getYoutubeAnalytics(userId, connection.channel_id),
+    getYoutubeVideoAnalytics(userId, connection.channel_id).catch(() => [] as VideoPerformanceSummary[]),
   ]);
   const channel = channelData.items?.[0];
   const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
@@ -699,7 +705,61 @@ export async function getYoutubeDashboard(userId: string, youtubeChannelId?: str
     videos: videoData.items ?? [],
     playlists: playlistData.items ?? [],
     analytics,
+    videoAnalytics,
   };
+}
+
+export async function getYoutubeVideoAnalytics(
+  userId: string,
+  youtubeChannelId?: string,
+): Promise<VideoPerformanceSummary[]> {
+  const end = new Date();
+  const start = new Date(end.getTime() - 28 * 24 * 60 * 60 * 1000);
+  const formatDate = (date: Date) => date.toISOString().slice(0, 10);
+  const { accessToken, connection } = await getAccessToken(userId, youtubeChannelId);
+  const url = new URL(ANALYTICS_API_URL);
+  url.search = new URLSearchParams({
+    ids: `channel==${connection.channel_id}`,
+    startDate: formatDate(start),
+    endDate: formatDate(end),
+    metrics: "views,estimatedMinutesWatched,averageViewDuration,likes,comments,subscribersGained",
+    dimensions: "video",
+    sort: "-views",
+    maxResults: "20",
+  }).toString();
+
+  type AnalyticsReport = {
+    columnHeaders?: Array<{ name?: string; type?: string; dataType?: string }>;
+    rows?: Array<Array<string | number | null>>;
+  };
+  let report: AnalyticsReport;
+  try {
+    report = await googleJson<AnalyticsReport>(url.toString(), accessToken);
+  } catch {
+    url.searchParams.set("ids", "channel==MINE");
+    report = await googleJson<AnalyticsReport>(url.toString(), accessToken);
+  }
+
+  const sampledAt = new Date();
+  const refreshBucket = Math.floor(sampledAt.getTime() / (6 * 60 * 60 * 1000));
+  const snapshots = buildVideoAnalyticsSnapshotRows({
+    userId,
+    youtubeChannelId: connection.channel_id,
+    periodStart: formatDate(start),
+    periodEnd: formatDate(end),
+    sampledAt: sampledAt.toISOString(),
+    refreshBucket,
+    report,
+  });
+  if (snapshots.length) {
+    const { error: saveError } = await supabaseAdmin
+      .from("youtube_analytics_snapshots")
+      .upsert(snapshots, { onConflict: "snapshot_key", ignoreDuplicates: true });
+    if (saveError) {
+      throw new Error(`Could not persist YouTube video analytics snapshots: ${saveError.message}`);
+    }
+  }
+  return parseVideoAnalyticsRows(report);
 }
 
 export async function getYoutubeAnalytics(userId: string, youtubeChannelId?: string) {

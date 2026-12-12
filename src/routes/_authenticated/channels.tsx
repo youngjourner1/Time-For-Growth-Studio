@@ -48,6 +48,7 @@ import {
 import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { VISUAL_STYLE_PRESETS, findVisualStylePreset } from "@/lib/visual-styles";
+import { EDGE_TTS_VOICES } from "@/lib/edge-tts-voices";
 import { ChannelStrategyPanel } from "@/components/ChannelStrategyPanel";
 
 export const Route = createFileRoute("/_authenticated/channels")({
@@ -1335,6 +1336,45 @@ function ChannelCard({
               onChange={(items) => updateDnaField("banned_topics", items)}
               placeholder="Add topic to avoid (e.g. Crypto hype, Get rich quick)"
             />
+
+            {/* Automated Post-QC Voiceover + Durable Render Handoff */}
+            <div className="rounded-lg border border-border bg-background/70 p-3 space-y-2.5">
+              <label className="flex items-start gap-2.5 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dnaObj["auto_voiceover_render"] === true}
+                  onChange={(e) => updateDnaField("auto_voiceover_render", e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border"
+                />
+                <span>
+                  <span className="font-semibold text-foreground">
+                    Auto-generate Edge-TTS voiceover &amp; queue FFmpeg render after QC
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                    When editorial QC passes, automatically synthesize free neural narration and
+                    queue a durable render job so the MP4 is ready for your publish review.
+                  </span>
+                </span>
+              </label>
+              {dnaObj["auto_voiceover_render"] === true && (
+                <label className="grid gap-1 text-xs">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    Default Edge-TTS Voice
+                  </span>
+                  <select
+                    value={toText(dnaObj["default_edge_voice"]) || "edge-en-US-ChristopherNeural"}
+                    onChange={(e) => updateDnaField("default_edge_voice", e.target.value)}
+                    className="rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
+                  >
+                    {EDGE_TTS_VOICES.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
           </div>
         ) : (
           <div className="mt-3">

@@ -11,6 +11,11 @@ import {
 } from "../src/lib/subtitles.ts";
 import { findVisualStylePreset, inferRenderFinish } from "../src/lib/visual-styles.ts";
 import { buildYoutubeUploadStatus } from "../src/lib/publishing/youtube-status.ts";
+import { readAutoRenderChannelConfig } from "../src/lib/auto-production-config.ts";
+import {
+  buildVideoAnalyticsSnapshotRows,
+  parseVideoAnalyticsRows,
+} from "../src/lib/growth/analytics-snapshots.ts";
 
 test("visual style presets resolve by id, badge, and render finish heuristics", () => {
   assert.equal(findVisualStylePreset("retro-tv")?.renderFinish, "retro_tv");
@@ -135,4 +140,68 @@ test("YouTube upload status enforces private scheduling for valid future timesta
     () => buildYoutubeUploadStatus("private", new Date(Date.now() - 60_000).toISOString()),
     /future date and time/,
   );
+});
+
+test("auto-render channel config defaults disabled and validates Edge-TTS voice selection", () => {
+  assert.deepEqual(readAutoRenderChannelConfig(null), {
+    enabled: false,
+    voice: "edge-en-US-ChristopherNeural",
+  });
+  assert.deepEqual(
+    readAutoRenderChannelConfig({
+      auto_voiceover_render: true,
+      default_edge_voice: "edge-en-GB-RyanNeural",
+    }),
+    {
+      enabled: true,
+      voice: "edge-en-GB-RyanNeural",
+    },
+  );
+  assert.deepEqual(
+    readAutoRenderChannelConfig({
+      auto_voiceover_render: true,
+      default_edge_voice: "invalid-voice",
+    }),
+    {
+      enabled: true,
+      voice: "edge-en-US-ChristopherNeural",
+    },
+  );
+});
+
+test("video analytics snapshot builder parses per-video telemetry and preserves uniqueness", () => {
+  const report = {
+    columnHeaders: [
+      { name: "video" },
+      { name: "views" },
+      { name: "estimatedMinutesWatched" },
+      { name: "averageViewDuration" },
+      { name: "likes" },
+      { name: "comments" },
+      { name: "subscribersGained" },
+    ],
+    rows: [
+      ["vid_abc123", 12500, 41000, 196, 620, 48, 95],
+      ["", 0, 0, 0, 0, 0, 0],
+    ],
+  };
+
+  const parsed = parseVideoAnalyticsRows(report);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0]?.videoId, "vid_abc123");
+  assert.equal(parsed[0]?.views, 12500);
+
+  const snapshots = buildVideoAnalyticsSnapshotRows({
+    userId: "user-1",
+    youtubeChannelId: "UCtest123",
+    periodStart: "2026-11-15",
+    periodEnd: "2026-12-12",
+    sampledAt: "2026-12-12T18:00:00.000Z",
+    refreshBucket: 999,
+    report,
+  });
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0]?.video_id, "vid_abc123");
+  assert.equal(snapshots[0]?.views, 12500);
+  assert.equal(snapshots[0]?.subscriber_change, 95);
 });
