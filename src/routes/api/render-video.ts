@@ -774,17 +774,19 @@ export const Route = createFileRoute("/api/render-video")({
 
           if (customImageFile && typeof customImageFile === "object" && customImageFile.size > 0) {
             if (customImageFile.size > 50 * 1024 * 1024) {
-              return jsonError(`Scene ${sceneNum} image exceeds the 50 MB limit.`, 413);
+              return jsonError(`Scene ${sceneNum} asset exceeds the 50 MB limit.`, 413);
             }
             const buf = Buffer.from(await customImageFile.arrayBuffer());
+            const expectsVideo =
+              customImageFile.type.startsWith("video/") || /\.(mp4|mov)$/i.test(customImageFile.name);
             let detected: ReturnType<typeof detectAssetMime>;
             try {
-              detected = detectAssetMime(buf);
+              detected = detectAssetMime(buf, expectsVideo ? { expectedKind: "video" } : undefined);
             } catch {
-              return jsonError(`Scene ${sceneNum} upload is not a supported image format.`, 415);
+              return jsonError(`Scene ${sceneNum} upload is not a supported image or MP4 format.`, 415);
             }
-            if (!detected.mimeType.startsWith("image/")) {
-              return jsonError(`Scene ${sceneNum} upload must be an image.`, 415);
+            if (!detected.mimeType.startsWith("image/") && !detected.mimeType.startsWith("video/")) {
+              return jsonError(`Scene ${sceneNum} upload must be an image or MP4 video.`, 415);
             }
             const targetImagePath = path.join(
               assetsDir,
@@ -806,9 +808,16 @@ export const Route = createFileRoute("/api/render-video")({
               if (storageError) throw new Error(storageError.message);
               if (fileBlob) {
                 const buf = Buffer.from(await fileBlob.arrayBuffer());
-                const detected = detectAssetMime(buf);
-                if (!detected.mimeType.startsWith("image/")) {
-                  return jsonError(`Stored scene ${sceneNum} asset is not an image.`, 415);
+                const expectsVideo = /\.(mp4|mov)$/i.test(objectPath);
+                const detected = detectAssetMime(
+                  buf,
+                  expectsVideo ? { expectedKind: "video" } : undefined,
+                );
+                if (
+                  !detected.mimeType.startsWith("image/") &&
+                  !detected.mimeType.startsWith("video/")
+                ) {
+                  return jsonError(`Stored scene ${sceneNum} asset is not an image or MP4 video.`, 415);
                 }
                 const targetImagePath = path.join(
                   assetsDir,
@@ -818,7 +827,7 @@ export const Route = createFileRoute("/api/render-video")({
               }
             } catch (err) {
               console.warn(
-                `[render-video] Could not load project-owned scene ${sceneNum} image:`,
+                `[render-video] Could not load project-owned scene ${sceneNum} media:`,
                 err,
               );
             }

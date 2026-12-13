@@ -9,6 +9,7 @@ import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/renderin
 import { createRenderManifest } from "@/lib/publishing/phase1.server";
 import { resolveOwnedAssetStoragePath } from "@/lib/rendering/asset-path";
 import { inferRenderFinish } from "@/lib/visual-styles";
+import { generateProjectImageAsset } from "@/lib/image-generation.server";
 
 export { readAutoRenderChannelConfig };
 
@@ -71,7 +72,46 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
     await generateVoiceover(ctx, projectId, config.voice, `auto-qc-${projectId}`);
   }
 
-  // Step 2: Gather project bundle & private assets to register an immutable render manifest
+  const isShort =
+    project.pipeline &&
+    typeof project.pipeline === "object" &&
+    !Array.isArray(project.pipeline) &&
+    (project.pipeline as Record<string, unknown>)["type"] === "standalone_short";
+
+  // Step 2: Best-effort automatic scene image generation when an image provider key is configured
+  const { data: initialScenes } = await ctx.supabase
+    .from("scenes")
+    .select("id,scene_number,image_url")
+    .eq("project_id", projectId)
+    .order("scene_number");
+
+  let generatedImagesCount = 0;
+  const missingImageScenes = (initialScenes ?? [])
+    .filter((s) => !s.image_url)
+    .slice(0, 12);
+  if (missingImageScenes.length > 0) {
+    for (const s of missingImageScenes) {
+      try {
+        await generateProjectImageAsset({
+          admin: ctx.supabase,
+          userId: ctx.userId,
+          projectId,
+          sceneId: s.id,
+          target: "scene",
+          aspectRatio: isShort ? "9:16" : "16:9",
+        });
+        generatedImagesCount++;
+      } catch (imgErr) {
+        console.warn(
+          `[auto-production] Skipping auto scene image for scene ${s.scene_number}:`,
+          imgErr instanceof Error ? imgErr.message : "Image generation unavailable.",
+        );
+        break; // Stop batch cleanly if provider key is missing or quota is exhausted
+      }
+    }
+  }
+
+  // Step 3: Gather project bundle & private assets to register an immutable render manifest
   const [scenesRes, scriptRes, captionsRes, voiceoverRes] = await Promise.all([
     ctx.supabase.from("scenes").select("*").eq("project_id", projectId).order("scene_number"),
     ctx.supabase
@@ -124,10 +164,6 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
 
     const sceneOrigins = new Map<string, string>();
     for (const s of scenes) {
-      const targetImagePath = path.join(
-        assetsDir,
-        `scene-${String(s.scene_number).padStart(3, "0")}.png`,
-      );
       let loaded = false;
       if (typeof s.image_url === "string" && storageOrigin) {
         const imgObjectPath = resolveOwnedAssetStoragePath(
@@ -139,7 +175,12 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
         if (imgObjectPath) {
           const { data: blob } = await ctx.supabase.storage.from(BUCKET).download(imgObjectPath);
           if (blob) {
-            await fs.writeFile(targetImagePath, Buffer.from(await blob.arrayBuffer()));
+            const ext = path.extname(imgObjectPath).toLowerCase() || ".png";
+            const targetScenePath = path.join(
+              assetsDir,
+              `scene-${String(s.scene_number).padStart(3, "0")}${ext}`,
+            );
+            await fs.writeFile(targetScenePath, Buffer.from(await blob.arrayBuffer()));
             loaded = true;
           }
         }
@@ -149,12 +190,6 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
         loaded ? "existing_private_storage_asset" : "render_fallback_or_generated",
       );
     }
-
-    const isShort =
-      project.pipeline &&
-      typeof project.pipeline === "object" &&
-      !Array.isArray(project.pipeline) &&
-      (project.pipeline as Record<string, unknown>)["type"] === "standalone_short";
 
     const bundle: ProjectBundleInput = {
       project: {
@@ -225,7 +260,10 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
 
     return {
       queuedRenderJobId: queuedId,
-      note: "QC passed · Edge-TTS voiceover & durable FFmpeg render queued",
+      note:
+        generatedImagesCount > 0
+          ? `QC passed · Generated ${generatedImagesCount} scene visuals, Edge-TTS voiceover & queued durable render`
+          : "QC passed · Edge-TTS voiceover & durable FFmpeg render queued",
     };
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});

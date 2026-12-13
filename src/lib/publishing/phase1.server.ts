@@ -13,7 +13,10 @@ function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function detectAssetMime(bytes: Uint8Array): { mimeType: string; extension: string } {
+export function detectAssetMime(
+  bytes: Uint8Array,
+  hint?: { expectedKind?: "image" | "audio" | "video" },
+): { mimeType: string; extension: string } {
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&
@@ -51,12 +54,23 @@ export function detectAssetMime(bytes: Uint8Array): { mimeType: string; extensio
     return { mimeType: "audio/mpeg", extension: "mp3" };
   }
   if (bytes.length >= 8 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp") {
+    const brand = bytes.length >= 12 ? String.fromCharCode(...bytes.slice(8, 12)) : "";
+    const isAudioBrand = /^M4[ABP ]/.test(brand) || hint?.expectedKind === "audio";
+    const isVideoBrand =
+      hint?.expectedKind === "video" ||
+      (!isAudioBrand &&
+        ["isom", "iso2", "iso5", "iso6", "mp41", "mp42", "avc1", "hvc1", "hev1", "qt  "].includes(
+          brand,
+        ));
+    if (isVideoBrand) {
+      return { mimeType: "video/mp4", extension: "mp4" };
+    }
     return { mimeType: "audio/mp4", extension: "m4a" };
   }
   if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xf6) === 0xf0) {
     return { mimeType: "audio/aac", extension: "aac" };
   }
-  throw new Error("Render input is not a supported image or audio format.");
+  throw new Error("Render input is not a supported image, video, or audio format.");
 }
 
 function manifestInputHash(
@@ -104,7 +118,7 @@ export async function registerAssetBuffer({
   userId: string;
   projectId: string;
   bytes: Uint8Array;
-  assetType: "image" | "voiceover" | "music" | "thumbnail" | "sfx";
+  assetType: "image" | "video" | "voiceover" | "music" | "thumbnail" | "sfx";
   role: string;
   sceneId?: string | null;
   manifestId?: string;
@@ -241,16 +255,17 @@ export async function createRenderManifest({
 }): Promise<{ id: string; inputHash: string }> {
   const inputs: Array<{
     filePath: string;
-    assetType: "image" | "voiceover" | "music" | "sfx";
+    assetType: "image" | "video" | "voiceover" | "music" | "sfx";
     role: string;
     sceneId: string | null;
     origin: string;
   }> = [];
   for (const scene of timeline.scenes) {
+    const isVideoScene = /\.(mp4|mov|webm)$/i.test(scene.image_path);
     inputs.push({
       filePath: scene.image_path,
-      assetType: "image",
-      role: "scene_image",
+      assetType: isVideoScene ? "video" : "image",
+      role: isVideoScene ? "scene_broll" : "scene_image",
       sceneId: scene.id,
       origin: sceneOrigins.get(scene.id) ?? "render_local_input",
     });

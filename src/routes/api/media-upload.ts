@@ -8,7 +8,7 @@ const MAX_REQUEST_BYTES = MAX_FILE_BYTES + 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const SourceSchema = z.object({
-  provider: z.enum(["openverse", "wikimedia_commons"]),
+  provider: z.enum(["openverse", "wikimedia_commons", "pexels", "pexels_video"]),
   providerAssetId: z.string().min(1).max(200),
   sourceUrl: z
     .string()
@@ -148,14 +148,16 @@ export const Route = createFileRoute("/api/media-upload")({
         }
 
         const bytes = new Uint8Array(await file.arrayBuffer());
+        const expectsVideo = file.type.startsWith("video/") || /\.(mp4|mov)$/i.test(file.name);
         let detected: ReturnType<typeof detectAssetMime>;
         try {
-          detected = detectAssetMime(bytes);
+          detected = detectAssetMime(bytes, expectsVideo ? { expectedKind: "video" } : undefined);
         } catch {
-          return jsonError("Only supported image formats can be uploaded here.", 415);
+          return jsonError("Only supported image or MP4 video formats can be uploaded here.", 415);
         }
-        if (!detected.mimeType.startsWith("image/")) {
-          return jsonError("Only image assets can be uploaded here.", 415);
+        const isVideo = detected.mimeType.startsWith("video/");
+        if (!detected.mimeType.startsWith("image/") && !isVideo) {
+          return jsonError("Only image or MP4 video assets can be uploaded here.", 415);
         }
 
         const registered = await registerAssetBuffer({
@@ -163,8 +165,8 @@ export const Route = createFileRoute("/api/media-upload")({
           userId: authData.user.id,
           projectId,
           bytes,
-          assetType: "image",
-          role: "scene-image",
+          assetType: isVideo ? "video" : "image",
+          role: isVideo ? "scene-broll" : "scene-image",
           sceneId: typeof sceneId === "string" ? sceneId : null,
           origin: source ? `${source.provider}:${source.providerAssetId}` : "user_upload",
           fileName: file.name,

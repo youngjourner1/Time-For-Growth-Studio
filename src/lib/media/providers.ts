@@ -1,13 +1,15 @@
-export type MediaProvider = "openverse" | "wikimedia_commons";
+export type MediaProvider = "openverse" | "wikimedia_commons" | "pexels" | "pexels_video";
 
 export type MediaCandidate = {
   provider: MediaProvider;
   providerAssetId: string;
+  assetKind: "image" | "video";
   title: string;
   creator: string | null;
   creatorUrl: string | null;
   sourceUrl: string;
   previewUrl: string | null;
+  downloadUrl: string | null;
   licenseName: string | null;
   licenseUrl: string | null;
   attributionText: string | null;
@@ -85,11 +87,13 @@ export function parseOpenverseMediaResults(payload: unknown): MediaCandidate[] {
     const candidate: MediaCandidate = {
       provider: "openverse",
       providerAssetId,
+      assetKind: "image",
       title,
       creator,
       creatorUrl,
       sourceUrl,
       previewUrl: safeHttpsUrl(result["thumbnail"]),
+      downloadUrl: safeHttpsUrl(result["url"]) ?? safeHttpsUrl(result["thumbnail"]),
       licenseName,
       licenseUrl: safeHttpsUrl(result["license_url"]),
       attributionText: text(result["attribution"]),
@@ -136,14 +140,20 @@ export function parseWikimediaCommonsMediaResults(payload: unknown): MediaCandid
     const sourceUrl = `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(fileName)}`;
     const licenseName = plainMetadata(metadata?.["LicenseShortName"]);
     const creator = plainMetadata(metadata?.["Artist"]);
+    const rawFullUrl = safeHttpsUrl(imageInfo["url"]);
+    const thumbUrl = safeHttpsUrl(imageInfo["thumburl"]);
+    const isRasterFull =
+      rawFullUrl !== null && /\.(png|jpe?g|webp)(?:$|\?)/i.test(rawFullUrl);
     const candidate: MediaCandidate = {
       provider: "wikimedia_commons",
       providerAssetId: pageId,
+      assetKind: "image",
       title,
       creator,
       creatorUrl: null,
       sourceUrl,
-      previewUrl: safeHttpsUrl(imageInfo["thumburl"]),
+      previewUrl: thumbUrl,
+      downloadUrl: isRasterFull ? rawFullUrl : thumbUrl,
       licenseName,
       licenseUrl: safeHttpsUrl(plainMetadata(metadata?.["LicenseUrl"])),
       attributionText: plainMetadata(metadata?.["Credit"]) ?? creator,
@@ -154,4 +164,92 @@ export function parseWikimediaCommonsMediaResults(payload: unknown): MediaCandid
     candidates.push(candidate);
   }
   return candidates;
+}
+
+export function parsePexelsMediaResults(
+  payload: unknown,
+  kind: "image" | "video",
+): MediaCandidate[] {
+  const root = object(payload);
+  const items = root?.[kind === "video" ? "videos" : "photos"];
+  if (!Array.isArray(items)) {
+    throw new Error("Pexels returned an invalid media search response.");
+  }
+
+  const licenseUrl = "https://www.pexels.com/license/";
+  const results: MediaCandidate[] = [];
+
+  for (const rawItem of items) {
+    const item = object(rawItem);
+    if (!item) continue;
+    const idVal = item["id"];
+    const providerAssetId =
+      typeof idVal === "number" || typeof idVal === "string" ? String(idVal) : null;
+    const sourceUrl = safeHttpsUrl(item["url"]);
+    if (!providerAssetId || !sourceUrl) continue;
+
+    if (kind === "image") {
+      const src = object(item["src"]);
+      const downloadUrl =
+        safeHttpsUrl(src?.["large2x"]) ??
+        safeHttpsUrl(src?.["large"]) ??
+        safeHttpsUrl(src?.["original"]);
+      const previewUrl = safeHttpsUrl(src?.["medium"]) ?? safeHttpsUrl(src?.["small"]);
+      if (!downloadUrl) continue;
+      const creator = text(item["photographer"]);
+      const title = text(item["alt"]) ?? (creator ? `Pexels photo by ${creator}` : `Pexels #${providerAssetId}`);
+      results.push({
+        provider: "pexels",
+        providerAssetId,
+        assetKind: "image",
+        title,
+        creator,
+        creatorUrl: safeHttpsUrl(item["photographer_url"]),
+        sourceUrl,
+        previewUrl,
+        downloadUrl,
+        licenseName: "Pexels License",
+        licenseUrl,
+        attributionText: creator ? `Photo by ${creator} via Pexels` : "Via Pexels",
+        attributionRequired: false,
+        commercialUseAllowed: true,
+      });
+    } else {
+      const user = object(item["user"]);
+      const creator = text(user?.["name"]);
+      const files = Array.isArray(item["video_files"]) ? item["video_files"] : [];
+      const mp4Files = files
+        .map((f) => object(f))
+        .filter(
+          (f): f is Record<string, unknown> =>
+            f !== null && f["file_type"] === "video/mp4" && safeHttpsUrl(f["link"]) !== null,
+        )
+        .sort((a, b) => {
+          const wa = typeof a["width"] === "number" ? a["width"] : 0;
+          const wb = typeof b["width"] === "number" ? b["width"] : 0;
+          const scoreA = wa >= 1080 && wa <= 1920 ? 10_000 + wa : wa;
+          const scoreB = wb >= 1080 && wb <= 1920 ? 10_000 + wb : wb;
+          return scoreB - scoreA;
+        });
+      const downloadUrl = mp4Files[0] ? safeHttpsUrl(mp4Files[0]["link"]) : null;
+      if (!downloadUrl) continue;
+      results.push({
+        provider: "pexels_video",
+        providerAssetId,
+        assetKind: "video",
+        title: creator ? `Pexels B-roll clip by ${creator}` : `Pexels video #${providerAssetId}`,
+        creator,
+        creatorUrl: safeHttpsUrl(user?.["url"]),
+        sourceUrl,
+        previewUrl: safeHttpsUrl(item["image"]),
+        downloadUrl,
+        licenseName: "Pexels License",
+        licenseUrl,
+        attributionText: creator ? `Video by ${creator} via Pexels` : "Via Pexels",
+        attributionRequired: false,
+        commercialUseAllowed: true,
+      });
+    }
+  }
+  return results;
 }

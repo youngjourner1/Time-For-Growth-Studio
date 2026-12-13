@@ -1,6 +1,7 @@
 import { validateUserAgent } from "@/lib/research/providers/mediawiki";
 import {
   parseOpenverseMediaResults,
+  parsePexelsMediaResults,
   parseWikimediaCommonsMediaResults,
   rankMediaCandidates,
   type MediaCandidate,
@@ -56,11 +57,28 @@ export async function searchMediaCandidates(
     url.searchParams.set("gsrlimit", String(limit));
     url.searchParams.set("prop", "imageinfo");
     url.searchParams.set("iiprop", "url|extmetadata");
-    url.searchParams.set("iiurlwidth", "480");
+    url.searchParams.set("iiurlwidth", "1280");
     url.searchParams.set("format", "json");
     url.searchParams.set("formatversion", "2");
     const payload = await responseJson(url, "Wikimedia Commons", { "User-Agent": userAgent });
     return rankMediaCandidates(parseWikimediaCommonsMediaResults(payload));
+  }
+
+  if (provider === "pexels" || provider === "pexels_video") {
+    const pexelsKey = process.env["PEXELS_API_KEY"]?.trim();
+    if (!pexelsKey) {
+      throw new Error(
+        "Configure PEXELS_API_KEY in your server environment to search Pexels photos and B-roll videos.",
+      );
+    }
+    const isVideo = provider === "pexels_video";
+    const url = new URL(
+      isVideo ? "https://api.pexels.com/videos/search" : "https://api.pexels.com/v1/search",
+    );
+    url.searchParams.set("query", normalizedQuery);
+    url.searchParams.set("per_page", String(limit));
+    const payload = await responseJson(url, "Pexels", { Authorization: pexelsKey });
+    return rankMediaCandidates(parsePexelsMediaResults(payload, isVideo ? "video" : "image"));
   }
 
   throw new Error(`Unsupported media provider: ${String(provider)}`);

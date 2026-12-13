@@ -1,12 +1,34 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { searchMediaCandidates } from "@/lib/media/providers.server";
+import { safeFetchPublicHttps } from "@/lib/research/providers/web-url";
+import { detectAssetMime, registerAssetBuffer } from "@/lib/publishing/phase1.server";
+import type { Json } from "@/integrations/supabase/types";
 import { z } from "zod";
 
 const SearchInput = z.object({
   projectId: z.string().uuid(),
-  provider: z.enum(["openverse", "wikimedia_commons"]),
+  provider: z.enum(["openverse", "wikimedia_commons", "pexels", "pexels_video"]),
   query: z.string().trim().min(1).max(200),
+});
+
+const ImportStockInput = z.object({
+  projectId: z.string().uuid(),
+  sceneId: z.string().uuid().nullable().optional(),
+  candidate: z.object({
+    provider: z.enum(["openverse", "wikimedia_commons", "pexels", "pexels_video"]),
+    providerAssetId: z.string().min(1).max(200),
+    assetKind: z.enum(["image", "video"]).default("image"),
+    title: z.string().min(1).max(500),
+    creator: z.string().max(500).nullable(),
+    sourceUrl: z.string().url(),
+    downloadUrl: z.string().url(),
+    licenseName: z.string().max(300).nullable(),
+    licenseUrl: z.string().url().nullable(),
+    attributionText: z.string().max(2000).nullable(),
+    attributionRequired: z.boolean(),
+    commercialUseAllowed: z.boolean().nullable(),
+  }),
 });
 
 const ReviewInput = z.object({
@@ -208,4 +230,169 @@ export const reviewMediaAssetRights = createServerFn({ method: "POST" })
     if (error) throw new Error(`Could not save rights review: ${error.message}`);
     if (!updated) throw new Error(`Asset ${assetId} was not found in project ${projectId}.`);
     return { assetId, reviewStatus };
+  });
+
+export const importProjectStockMedia = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => ImportStockInput.parse(input))
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context, data }) => {
+    const { projectId, sceneId, candidate } = data;
+    const { data: project, error: projectError } = await context.supabase
+      .from("projects")
+      .select("id")
+      .eq("id", projectId)
+      .eq("user_id", context.userId)
+      .maybeSingle();
+    if (projectError) throw new Error(`Could not verify project access: ${projectError.message}`);
+    if (!project) throw new Error("Project not found.");
+
+    if (sceneId) {
+      const { data: scene, error: sceneError } = await context.supabase
+        .from("scenes")
+        .select("id")
+        .eq("id", sceneId)
+        .eq("project_id", projectId)
+        .maybeSingle();
+      if (sceneError) throw new Error(`Could not verify scene access: ${sceneError.message}`);
+      if (!scene) throw new Error("Scene not found in this project.");
+    }
+
+    const { finalUrl, bytes } = await safeFetchPublicHttps(candidate.downloadUrl, {
+      maxBytes: 45 * 1024 * 1024,
+      timeoutMs: 30_000,
+    });
+    const detected = detectAssetMime(bytes, {
+      expectedKind: candidate.assetKind === "video" ? "video" : "image",
+    });
+    const isVideo = detected.mimeType.startsWith("video/");
+    const isImage = detected.mimeType.startsWith("image/");
+    if (!isVideo && !isImage) {
+      throw new Error("Remote stock asset was not a supported PNG, JPEG, WebP, or MP4 file.");
+    }
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const registered = await registerAssetBuffer({
+      supabase: supabaseAdmin,
+      userId: context.userId,
+      projectId,
+      bytes,
+      assetType: isVideo ? "video" : "image",
+      role: isVideo ? "scene-broll" : "scene-image",
+      sceneId: sceneId ?? null,
+      origin: `${candidate.provider}:${candidate.providerAssetId}`,
+      fileName: `${candidate.providerAssetId}.${detected.extension}`,
+    });
+
+    const now = new Date().toISOString();
+    const { data: savedSource } = await supabaseAdmin
+      .from("research_sources")
+      .insert({
+        project_id: projectId,
+        source_type: "media",
+        provider: candidate.provider,
+        source_url: candidate.sourceUrl,
+        canonical_url: candidate.sourceUrl,
+        title: candidate.title,
+        author: candidate.creator,
+        license_name: candidate.licenseName,
+        license_url: candidate.licenseUrl,
+        citation_text: candidate.attributionText,
+        attribution_required: candidate.attributionRequired,
+        retrieved_at: now,
+        verification_status: "needs_review",
+        raw_metadata: {
+          ...candidate,
+          finalDownloadUrl: finalUrl,
+          registered_asset_id: registered.assetId,
+        } as Json,
+      })
+      .select("id")
+      .maybeSingle();
+
+    await supabaseAdmin
+      .from("media_assets")
+      .update({
+        provider: candidate.provider,
+        provider_asset_id: candidate.providerAssetId,
+        original_url: candidate.sourceUrl,
+        source_id: savedSource?.id ?? null,
+        metadata: {
+          origin: "stock_auto_import",
+          asset_kind: candidate.assetKind,
+          title: candidate.title,
+          creator: candidate.creator,
+          license_name: candidate.licenseName,
+          license_url: candidate.licenseUrl,
+          commercial_use_candidate: candidate.commercialUseAllowed,
+        },
+      })
+      .eq("id", registered.assetId);
+
+    const licenseLower = (candidate.licenseName ?? "").toLowerCase();
+    const isCcZero =
+      licenseLower.includes("cc0") ||
+      licenseLower.includes("public domain") ||
+      licenseLower === "pdm";
+    const inferredRightsClass = isCcZero
+      ? "public_domain"
+      : candidate.provider === "pexels" || candidate.provider === "pexels_video"
+        ? "platform_allowed"
+        : candidate.licenseName
+          ? "creative_commons"
+          : "unknown";
+    const inferredCopyright = isCcZero
+      ? "public_domain"
+      : candidate.licenseName
+        ? "licensed"
+        : "unknown";
+
+    await supabaseAdmin
+      .from("asset_rights")
+      .update({
+        rights_class: inferredRightsClass,
+        copyright_status: inferredCopyright,
+        copyright_holder: candidate.creator,
+        license_name: candidate.licenseName,
+        license_url: candidate.licenseUrl,
+        attribution_text: candidate.attributionText,
+        permitted_platforms: ["youtube"],
+        permitted_territories: ["worldwide"],
+        commercial_use_allowed: candidate.commercialUseAllowed,
+        modification_allowed:
+          candidate.commercialUseAllowed === true && !licenseLower.includes("nd"),
+        evidence_url: candidate.sourceUrl,
+        reviewer_note:
+          "Prefilled from stock provider metadata; review consent/license and approve before public YouTube release.",
+      })
+      .eq("asset_id", registered.assetId);
+
+    if (sceneId) {
+      await supabaseAdmin.from("asset_usage").upsert(
+        {
+          project_id: projectId,
+          asset_id: registered.assetId,
+          scene_id: sceneId,
+          role: isVideo ? "scene-broll" : "scene-image",
+          required: true,
+          render_manifest_id: null,
+        },
+        { onConflict: "render_manifest_id,asset_id,scene_id,role" },
+      );
+
+      await supabaseAdmin
+        .from("scenes")
+        .update({
+          image_url: `storage://generated-assets/${registered.storagePath}`,
+          status: "COMPLETED",
+        })
+        .eq("id", sceneId)
+        .eq("project_id", projectId);
+    }
+
+    return {
+      ok: true,
+      assetId: registered.assetId,
+      mimeType: detected.mimeType,
+      linkedSceneId: sceneId ?? null,
+    };
   });

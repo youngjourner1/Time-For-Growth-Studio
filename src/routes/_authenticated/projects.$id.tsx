@@ -498,6 +498,8 @@ function Workspace() {
   const [selectedNichePackId, setSelectedNichePackId] = useState("universal");
   const [saveChannelResearchDefault, setSaveChannelResearchDefault] = useState(false);
   const [researchSettings, setResearchSettings] = useState({
+    provider: "multi" as "multi" | "mediawiki" | "openalex" | "arxiv",
+    referenceUrlsText: "",
     maxRequests: "6",
     freshnessWindowDays: "",
     minimumSourceCount: "3",
@@ -545,6 +547,14 @@ function Workspace() {
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
     const settings = saved as Record<string, unknown>;
     setResearchSettings((current) => ({
+      ...current,
+      provider:
+        settings["provider"] === "multi" ||
+        settings["provider"] === "mediawiki" ||
+        settings["provider"] === "openalex" ||
+        settings["provider"] === "arxiv"
+          ? settings["provider"]
+          : current.provider,
       maxRequests:
         typeof settings["maxRequests"] === "number"
           ? String(settings["maxRequests"])
@@ -1036,6 +1046,24 @@ function Workspace() {
             </p>
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <label className="grid gap-1 text-xs font-medium">
+                Source provider
+                <select
+                  value={researchSettings.provider}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      provider: event.target.value as "multi" | "mediawiki" | "openalex" | "arxiv",
+                    }))
+                  }
+                  className="rounded-md border border-border bg-background px-3 py-2 text-sm"
+                >
+                  <option value="multi">Multi-source (Wikipedia + OpenAlex + arXiv)</option>
+                  <option value="mediawiki">Wikipedia (MediaWiki)</option>
+                  <option value="openalex">OpenAlex (Academic papers)</option>
+                  <option value="arxiv">arXiv (Preprints)</option>
+                </select>
+              </label>
+              <label className="grid gap-1 text-xs font-medium">
                 Niche pack
                 <select
                   value={selectedNichePackId}
@@ -1125,8 +1153,23 @@ function Workspace() {
                 />
               </label>
               <span className="pb-2 text-xs text-muted-foreground">
-                Provider: Wikimedia · no per-request fee; AI extraction may incur configured charges · human review required
+                Open-access search (OpenAlex / arXiv / Wikimedia) + optional HTTPS reference URLs · human review required
               </span>
+              <label className="grid w-full gap-1 text-xs font-medium">
+                Optional HTTPS reference URLs (one per line, up to 5)
+                <textarea
+                  rows={2}
+                  value={researchSettings.referenceUrlsText}
+                  onChange={(event) =>
+                    setResearchSettings((current) => ({
+                      ...current,
+                      referenceUrlsText: event.target.value,
+                    }))
+                  }
+                  placeholder="https://example.org/primary-source-article"
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs font-mono"
+                />
+              </label>
               {project.channel_id && (
                 <label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
                   <input
@@ -1146,7 +1189,7 @@ function Workspace() {
                         projectId: id,
                         nichePackId: selectedNichePackId,
                         researchSettings: {
-                          provider: "mediawiki",
+                          provider: researchSettings.provider,
                           maxRequests: Number(researchSettings.maxRequests),
                           maxCostUsd: 0,
                           ...(researchSettings.freshnessWindowDays.trim()
@@ -1158,6 +1201,11 @@ function Workspace() {
                           languageRegion: researchSettings.languageRegion,
                           humanReviewMode: true,
                         },
+                        referenceUrls: researchSettings.referenceUrlsText
+                          .split(/\r?\n/)
+                          .map((u) => u.trim())
+                          .filter(Boolean)
+                          .slice(0, 5),
                         saveAsChannelDefault: saveChannelResearchDefault,
                       },
                     }),

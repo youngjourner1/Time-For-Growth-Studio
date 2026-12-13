@@ -153,11 +153,15 @@ export async function buildTimelineFromBundle({
     const rawScene = rawScenes[i]!;
     const sceneNum = ts.scene_number;
 
-    // Look for scene image in assetsDir
+    // Look for scene video clip or image in assetsDir
     const possibleFilenames = [
+      `scene-${String(sceneNum).padStart(3, "0")}.mp4`,
+      `scene-${String(sceneNum).padStart(3, "0")}.mov`,
       `scene-${String(sceneNum).padStart(3, "0")}.png`,
       `scene-${String(sceneNum).padStart(3, "0")}.jpg`,
       `scene-${String(sceneNum).padStart(3, "0")}.webp`,
+      `scene-${sceneNum}.mp4`,
+      `scene-${sceneNum}.mov`,
       `scene-${sceneNum}.png`,
       `scene-${sceneNum}.jpg`,
       `scene-${sceneNum}.webp`,

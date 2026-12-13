@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import {
+  importProjectStockMedia,
   listProjectMediaAssets,
   reviewMediaAssetRights,
   searchProjectMedia,
@@ -95,6 +96,7 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
   const loadAssets = useServerFn(listProjectMediaAssets);
   const review = useServerFn(reviewMediaAssetRights);
   const search = useServerFn(searchProjectMedia);
+  const importStock = useServerFn(importProjectStockMedia);
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<RightsDraft>({});
   const [reviewStatus, setReviewStatus] = useState("needs_review");
@@ -224,6 +226,49 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
     }
   }
 
+  async function importCandidate(candidate: MediaCandidate) {
+    if (!candidate.downloadUrl) {
+      setErrorMessage("This listing did not expose a direct HTTPS download URL.");
+      return;
+    }
+    setBusy(true);
+    setErrorMessage("");
+    setNotice("");
+    try {
+      await importStock({
+        data: {
+          projectId,
+          sceneId: uploadSceneId || null,
+          candidate: {
+            provider: candidate.provider,
+            providerAssetId: candidate.providerAssetId,
+            assetKind: candidate.assetKind,
+            title: candidate.title,
+            creator: candidate.creator,
+            sourceUrl: candidate.sourceUrl,
+            downloadUrl: candidate.downloadUrl,
+            licenseName: candidate.licenseName,
+            licenseUrl: candidate.licenseUrl,
+            attributionText: candidate.attributionText,
+            attributionRequired: candidate.attributionRequired,
+            commercialUseAllowed: candidate.commercialUseAllowed,
+          },
+        },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["project-media-assets", projectId] });
+      await queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+      setNotice(
+        uploadSceneId
+          ? `Imported "${candidate.title}" directly to Storage and linked it to the selected scene (rights metadata prefilled).`
+          : `Imported "${candidate.title}" into project media library (rights metadata prefilled).`,
+      );
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Could not import stock media.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runSearch(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -305,11 +350,11 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
   return (
     <section className="grid gap-4">
       <div className="rounded-lg border border-border p-4">
-        <h3 className="font-semibold">Rights-aware media discovery</h3>
+        <h3 className="font-semibold">Rights-aware media & B-roll discovery</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Search Openverse or Wikimedia Commons for source and license references. Search results
-          are not permission to use an asset; verify the source terms and retain evidence before
-          uploading or using media.
+          Search Openverse, Wikimedia Commons, or Pexels (photos & MP4 B-roll), import straight into
+          a scene with prefilled license metadata, or upload your own file. Review rights before
+          public publishing.
         </p>
         <form onSubmit={runSearch} className="mt-3 flex flex-wrap gap-2">
           <select
@@ -317,8 +362,10 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
             onChange={(event) => setProvider(event.target.value as MediaProvider)}
             className="rounded-md border border-border bg-background px-3 py-2 text-sm"
           >
-            <option value="openverse">Openverse</option>
+            <option value="openverse">Openverse (Images)</option>
             <option value="wikimedia_commons">Wikimedia Commons</option>
+            <option value="pexels">Pexels Photos</option>
+            <option value="pexels_video">Pexels Videos (MP4 B-roll)</option>
           </select>
           <input
             value={searchText}
@@ -356,13 +403,27 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
                   {candidate.licenseName || "License not identified"}
                 </p>
                 {candidate.attributionText && <p>{candidate.attributionText}</p>}
-                <button
-                  type="button"
-                  onClick={() => setSelectedCandidate(candidate)}
-                  className="mt-2 rounded border border-border px-2 py-1 text-xs"
-                >
-                  Use as source metadata
-                </button>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {candidate.downloadUrl && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void importCandidate(candidate)}
+                      className="rounded bg-primary px-2.5 py-1 text-xs text-primary-foreground disabled:opacity-50"
+                    >
+                      {uploadSceneId
+                        ? `Import ${candidate.assetKind === "video" ? "MP4 B-roll" : "image"} to selected scene`
+                        : `Import ${candidate.assetKind === "video" ? "MP4 B-roll" : "image"} to library`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCandidate(candidate)}
+                    className="rounded border border-border px-2 py-1 text-xs"
+                  >
+                    Use as manual upload metadata
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
@@ -396,7 +457,7 @@ export function ProjectMediaRightsPanel({ projectId }: { projectId: string }) {
           </label>
           <input
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime"
             onChange={(event) => setUploadFile(event.target.files?.[0] ?? null)}
             required
             className="text-sm"

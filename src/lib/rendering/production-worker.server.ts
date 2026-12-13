@@ -23,10 +23,13 @@ const ALLOWED_INPUT_EXTENSIONS = new Set([
   ".jpg",
   ".jpeg",
   ".m4a",
+  ".mov",
   ".mp3",
+  ".mp4",
   ".ogg",
   ".png",
   ".wav",
+  ".webm",
   ".webp",
 ]);
 

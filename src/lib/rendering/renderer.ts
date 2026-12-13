@@ -119,35 +119,43 @@ export async function renderSceneChunk({
 
   const duration = scene.duration_seconds;
   const totalFrames = Math.max(1, Math.round(duration * fps));
+  const isVideoClip = /\.(mp4|mov|webm)$/i.test(scene.image_path);
   const animationPlan = scene.animation_spec ? resolveSceneAnimation(scene.animation_spec) : null;
   const cameraMotion = animationPlan?.cameraMotion ?? scene.camera_motion;
   const motionGraphicText = scene.animation_spec?.text_layers[0]?.text ?? scene.motion_graphic_text;
 
-  // Determine video filter for camera motion
-  let motionFilter = "";
-  if (cameraMotion === "zoom_in") {
-    motionFilter = `zoompan=z='min(zoom+0.0012,1.20)':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (cameraMotion === "zoom_out") {
-    motionFilter = `zoompan=z='if(lte(zoom,1.0),1.20,max(1.001,zoom-0.0012))':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (cameraMotion === "pan_left") {
-    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),(iw-iw/zoom),max(0,x-2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (cameraMotion === "pan_right") {
-    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),0,min(iw-iw/zoom,x+2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
-  } else if (cameraMotion === "pan_up") {
-    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),(ih-ih/zoom),max(0,y-2))':fps=${fps}`;
-  } else if (cameraMotion === "pan_down") {
-    motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),0,min(ih-ih/zoom,y+2))':fps=${fps}`;
-  } else {
-    // Static framing
-    motionFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
-  }
-
-  // Base scale filter prior to zoompan to ensure sufficient resolution (must be even integers)
-  const preW = Math.round((width * 1.3) / 2) * 2;
-  const preH = Math.round((height * 1.3) / 2) * 2;
-  const preScale = `scale=${preW}:${preH}:force_original_aspect_ratio=increase,crop=${preW}:${preH}`;
   const finishFilter = buildVisualFinishFilter(visualFinish, visualPolish);
-  let filterChain = `${preScale},${motionFilter}${finishFilter},format=yuv420p`;
+  let filterChain = "";
+
+  if (isVideoClip) {
+    // Stock B-roll video: normalize aspect ratio, frame rate, and color grading cleanly without zoompan jitter
+    filterChain = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps}${finishFilter},format=yuv420p`;
+  } else {
+    // Determine video filter for camera motion on still images
+    let motionFilter = "";
+    if (cameraMotion === "zoom_in") {
+      motionFilter = `zoompan=z='min(zoom+0.0012,1.20)':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
+    } else if (cameraMotion === "zoom_out") {
+      motionFilter = `zoompan=z='if(lte(zoom,1.0),1.20,max(1.001,zoom-0.0012))':d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':fps=${fps}`;
+    } else if (cameraMotion === "pan_left") {
+      motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),(iw-iw/zoom),max(0,x-2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
+    } else if (cameraMotion === "pan_right") {
+      motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='if(lte(on,1),0,min(iw-iw/zoom,x+2))':y='ih/2-(ih/zoom/2)':fps=${fps}`;
+    } else if (cameraMotion === "pan_up") {
+      motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),(ih-ih/zoom),max(0,y-2))':fps=${fps}`;
+    } else if (cameraMotion === "pan_down") {
+      motionFilter = `zoompan=z=1.15:d=${totalFrames}:s=${width}x${height}:x='iw/2-(iw/zoom/2)':y='if(lte(on,1),0,min(ih-ih/zoom,y+2))':fps=${fps}`;
+    } else {
+      // Static framing
+      motionFilter = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
+    }
+
+    // Base scale filter prior to zoompan to ensure sufficient resolution (must be even integers)
+    const preW = Math.round((width * 1.3) / 2) * 2;
+    const preH = Math.round((height * 1.3) / 2) * 2;
+    const preScale = `scale=${preW}:${preH}:force_original_aspect_ratio=increase,crop=${preW}:${preH}`;
+    filterChain = `${preScale},${motionFilter}${finishFilter},format=yuv420p`;
+  }
 
   // Add kinetic timed caption chunks or single drawtext captions
   const isPortrait = height > width;
@@ -248,12 +256,12 @@ export async function renderSceneChunk({
 
   const args = [
     "-y",
-    "-loop",
-    "1",
+    ...(isVideoClip ? ["-stream_loop", "-1"] : ["-loop", "1"]),
     "-t",
     String(duration),
     "-i",
     scene.image_path,
+    "-an",
     "-vf",
     filterChain,
     "-c:v",

@@ -14,12 +14,17 @@ import {
   rankResearchSources,
 } from "./research-core";
 import { MediaWikiResearchProvider } from "./providers/mediawiki";
+import { OpenAlexResearchProvider } from "./providers/openalex";
+import { ArxivResearchProvider } from "./providers/arxiv";
+import { SafeWebUrlResearchProvider } from "./providers/web-url";
 import type { ResearchSnapshot, ResearchSource } from "./providers/types";
 
 type ResearchClient = SupabaseClient<Database>;
 
+export type ResearchProviderName = "multi" | "mediawiki" | "openalex" | "arxiv";
+
 export type ResearchSettings = {
-  provider: "mediawiki";
+  provider: ResearchProviderName;
   maxRequests: number;
   maxCostUsd: number;
   freshnessWindowDays: number;
@@ -30,7 +35,7 @@ export type ResearchSettings = {
 };
 
 export const DEFAULT_RESEARCH_SETTINGS: ResearchSettings = {
-  provider: "mediawiki",
+  provider: "multi",
   maxRequests: 6,
   maxCostUsd: 0,
   freshnessWindowDays: 365,
@@ -372,6 +377,32 @@ async function persistClaimsAndEvidence(
   return { claimIds, evidenceCount, conflicts };
 }
 
+function captureProviderSnapshot(source: ResearchSource): ResearchSnapshot {
+  if (source.provider === "openalex") {
+    return new OpenAlexResearchProvider().captureSnapshot(source);
+  }
+  if (source.provider === "arxiv") {
+    return new ArxivResearchProvider().captureSnapshot(source);
+  }
+  if (source.provider === "web_url") {
+    return new SafeWebUrlResearchProvider().captureSnapshot(source);
+  }
+  return {
+    checksumSha256: createHash("sha256").update(source.text, "utf8").digest("hex"),
+    mimeType: "text/plain",
+    normalizedText: source.text,
+    parserVersion: source.parserVersion,
+    sourceUrl: source.sourceUrl,
+    finalUrl: source.sourceUrl,
+    rawMetadata: {
+      provider: source.provider,
+      providerId: source.providerId,
+      title: source.title,
+      providerUpdatedAt: source.providerUpdatedAt ?? "",
+    },
+  };
+}
+
 export async function collectProjectResearch({
   supabase,
   userId,
@@ -380,6 +411,7 @@ export async function collectProjectResearch({
   nichePackId,
   settings = DEFAULT_RESEARCH_SETTINGS,
   forceRefresh = false,
+  referenceUrls = [],
 }: {
   supabase: ResearchClient;
   userId: string;
@@ -388,6 +420,7 @@ export async function collectProjectResearch({
   nichePackId: string;
   settings?: ResearchSettings;
   forceRefresh?: boolean;
+  referenceUrls?: string[];
 }): Promise<{
   researchId: string;
   status: string;
@@ -398,6 +431,7 @@ export async function collectProjectResearch({
   unresolvedQuestions: string[];
 }> {
   const pack = getNichePack(nichePackId);
+  const cleanReferenceUrls = [...new Set(referenceUrls.map((u) => u.trim()).filter(Boolean))].slice(0, 5);
   const requestHash = hash(
     JSON.stringify({
       projectId,
@@ -405,6 +439,7 @@ export async function collectProjectResearch({
       nichePackId,
       provider: settings.provider,
       settings,
+      referenceUrls: cleanReferenceUrls,
     }),
   );
   const { data: existingResearch, error: existingResearchError } = await supabase
@@ -456,30 +491,81 @@ export async function collectProjectResearch({
     }
   }
 
-  const provider = new MediaWikiResearchProvider();
+  const language = settings.languageRegion.split("-")[0] ?? "en";
   const maxSearchQueries = Math.max(1, Math.min(3, Math.floor(settings.maxRequests / 2)));
-  let queryResults: ResearchSource[][];
-  try {
-    queryResults = await Promise.all(
-      makeSearchQueries(topic, pack.searchVocabulary)
-        .slice(0, maxSearchQueries)
-        .map((query) =>
-          provider.search({
-            query,
-            language: settings.languageRegion.split("-")[0] ?? "en",
-            limit: Math.min(3, settings.minimumSourceCount),
-          }),
-        ),
+  const queries = makeSearchQueries(topic, pack.searchVocabulary).slice(0, maxSearchQueries);
+  const perQueryLimit = Math.min(3, settings.minimumSourceCount);
+  const providerWarnings: string[] = [];
+  let gathered: ResearchSource[] = [];
+
+  if (settings.provider === "mediawiki") {
+    const provider = new MediaWikiResearchProvider();
+    try {
+      const results = await Promise.all(
+        queries.map((query) => provider.search({ query, language, limit: perQueryLimit })),
+      );
+      gathered = results.flat();
+    } catch (error) {
+      const failure = provider.classifyFailure(error);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Research provider failed (${failure}): ${message}`);
+    }
+  } else if (settings.provider === "openalex") {
+    const provider = new OpenAlexResearchProvider();
+    const results = await Promise.all(
+      queries.slice(0, 2).map((query) => provider.search({ query, language, limit: perQueryLimit })),
     );
-  } catch (error) {
-    const failure = provider.classifyFailure(error);
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Research provider failed (${failure}): ${message}`);
+    gathered = results.flat();
+  } else if (settings.provider === "arxiv") {
+    const provider = new ArxivResearchProvider();
+    const results = await Promise.all(
+      queries.slice(0, 2).map((query) => provider.search({ query, language, limit: perQueryLimit })),
+    );
+    gathered = results.flat();
+  } else {
+    // Federated "multi" mode: combines Wikipedia (when User-Agent configured), OpenAlex, and arXiv.
+    const tasks: Array<{ name: string; run: () => Promise<ResearchSource[]> }> = [
+      {
+        name: "openalex",
+        run: () => new OpenAlexResearchProvider().search({ query: topic.trim(), language, limit: 3 }),
+      },
+      {
+        name: "arxiv",
+        run: () => new ArxivResearchProvider().search({ query: topic.trim(), language, limit: 2 }),
+      },
+    ];
+    try {
+      const mw = new MediaWikiResearchProvider();
+      tasks.unshift({
+        name: "mediawiki",
+        run: () => mw.search({ query: topic.trim(), language, limit: 3 }),
+      });
+    } catch {
+      providerWarnings.push("Wikipedia skipped (configure WIKIMEDIA_USER_AGENT to include it).");
+    }
+
+    const settled = await Promise.allSettled(tasks.map((task) => task.run()));
+    for (const [idx, outcome] of settled.entries()) {
+      if (outcome.status === "fulfilled") {
+        gathered.push(...outcome.value);
+      } else {
+        providerWarnings.push(
+          `${tasks[idx]?.name ?? "provider"} failed: ${outcome.reason instanceof Error ? outcome.reason.message : "unavailable"}`,
+        );
+      }
+    }
   }
-  const sources = rankResearchSources(
-    deduplicateResearchSources(queryResults.flat()),
+
+  let urlSources: ResearchSource[] = [];
+  if (cleanReferenceUrls.length > 0) {
+    urlSources = await new SafeWebUrlResearchProvider().fetchUrls(cleanReferenceUrls);
+  }
+
+  const rankedAutoSources = rankResearchSources(
+    deduplicateResearchSources(gathered),
     pack.trustedSourceCategories,
-  ).slice(0, 4);
+  );
+  const sources = deduplicateResearchSources([...urlSources, ...rankedAutoSources]).slice(0, 6);
   if (sources.length === 0) {
     throw new Error(
       "Research provider returned no readable sources. No model-only research fallback was used.",
@@ -488,7 +574,7 @@ export async function collectProjectResearch({
 
   const saved = await Promise.all(
     sources.map((source) =>
-      saveSourceSnapshot(supabase, projectId, source, provider.captureSnapshot(source)),
+      saveSourceSnapshot(supabase, projectId, source, captureProviderSnapshot(source)),
     ),
   );
   const sourceIds = [...new Set(saved.map((item) => item.sourceId))];
@@ -511,6 +597,9 @@ export async function collectProjectResearch({
     minimumSourceCount: settings.minimumSourceCount,
     minimumPrimarySourceRatio: settings.minimumPrimarySourceRatio,
   });
+  for (const warning of providerWarnings) {
+    completeness.unresolvedQuestions.push(warning);
+  }
   if (claims.conflicts > 0) {
     completeness.unresolvedQuestions.push(
       `${claims.conflicts} claim(s) have contradictory source evidence.`,
@@ -523,7 +612,7 @@ export async function collectProjectResearch({
   const payload = {
     project_id: projectId,
     niche_pack_id: pack.id,
-    provider: provider.id,
+    provider: settings.provider,
     request_hash: requestHash,
     research_settings: settings,
     research_questions: makeResearchQuestions(topic, pack),

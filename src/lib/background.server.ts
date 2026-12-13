@@ -114,6 +114,43 @@ async function advanceOnce(
     return { done: false, note: "Research and outline ready" };
   }
   if (!p["script"]) {
+    const { data: existingResearchPkg } = await ctx.supabase
+      .from("research")
+      .select("id")
+      .eq("project_id", projectId)
+      .not("provider", "is", null)
+      .limit(1)
+      .maybeSingle();
+    if (!existingResearchPkg) {
+      const { data: proj } = await ctx.supabase
+        .from("projects")
+        .select("topic,niche_pack_id,channel_id")
+        .eq("id", projectId)
+        .maybeSingle();
+      if (proj?.topic) {
+        const { collectProjectResearch, DEFAULT_RESEARCH_SETTINGS } = await import(
+          "./research/research.server"
+        );
+        const { getNichePack } = await import("./research/niche-packs");
+        const nichePackId = proj.niche_pack_id || "universal";
+        const collected = await collectProjectResearch({
+          supabase: ctx.supabase,
+          userId: ctx.userId,
+          projectId,
+          topic: proj.topic,
+          nichePackId,
+          settings: {
+            ...DEFAULT_RESEARCH_SETTINGS,
+            provider: "multi",
+            freshnessWindowDays: getNichePack(nichePackId).freshnessWindowDays,
+          },
+        });
+        return {
+          done: false,
+          note: `Multi-source research collected (${collected.sourceCount} sources, ${collected.claimCount} claims) — approve evidence in Sources & Rights`,
+        };
+      }
+    }
     const index = state.sectionsDone;
     await runScriptSectionCore({ context: ctx, data: { projectId, index } });
     return {

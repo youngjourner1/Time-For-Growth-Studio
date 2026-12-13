@@ -11,7 +11,7 @@ import { getNichePack, isKnownNichePack } from "@/lib/research/niche-packs";
 import { calculateResearchCompleteness } from "@/lib/research/research-core";
 
 const ResearchSettingsSchema = z.object({
-  provider: z.literal("mediawiki").default("mediawiki"),
+  provider: z.enum(["multi", "mediawiki", "openalex", "arxiv"]).default("multi"),
   maxRequests: z.number().int().min(2).max(6).default(6),
   maxCostUsd: z.number().min(0).max(0).default(0),
   freshnessWindowDays: z.number().int().min(1).max(3650).optional(),
@@ -32,6 +32,7 @@ export const runProjectResearch = createServerFn({ method: "POST" })
         projectId: z.string().uuid(),
         nichePackId: z.string().min(1).max(80),
         researchSettings: ResearchSettingsSchema.optional(),
+        referenceUrls: z.array(z.string().url().max(1000)).max(5).optional(),
         saveAsChannelDefault: z.boolean().default(false),
         forceRefresh: z.boolean().default(false),
       })
@@ -104,6 +105,7 @@ export const runProjectResearch = createServerFn({ method: "POST" })
       nichePackId: data.nichePackId,
       settings,
       forceRefresh: data.forceRefresh,
+      referenceUrls: data.referenceUrls ?? [],
     });
   });
 
