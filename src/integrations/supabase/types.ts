@@ -82,6 +82,21 @@ export type Database = {
         },
         "asset_id" | "project_id" | "render_manifest_id" | "role"
       >;
+      concat_edit_projects: TypedTable<
+        {
+          asset_manifest: Json;
+          created_at: string;
+          id: string;
+          last_opened_at: string | null;
+          last_saved_at: string | null;
+          name: string;
+          production_project_id: string;
+          status: string;
+          updated_at: string;
+          user_id: string;
+        },
+        "name" | "production_project_id" | "user_id"
+      >;
       claims: TypedTable<
         {
           claim_hash: string;

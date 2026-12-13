@@ -28,6 +28,7 @@ import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { EDGE_TTS_VOICES, type EdgeTtsVoiceId } from "@/lib/edge-tts-voices";
 import { getAiProviderStatus, getProjectBundle } from "@/lib/studio.functions";
 import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
+import { ConcatEmbeddedEditor } from "@/components/ConcatEmbeddedEditor";
 
 type Scene = {
   id: string;
@@ -40,9 +41,7 @@ type Scene = {
 };
 
 type VoiceChoice =
-  | (typeof OPENROUTER_VOICES)[number]
-  | (typeof GEMINI_TTS_VOICES)[number]
-  | EdgeTtsVoiceId;
+  (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number] | EdgeTtsVoiceId;
 
 type RenderJob = {
   id: string;
@@ -595,9 +594,7 @@ export function RenderVideoTab({
   // Add a blank scene slot
   const handleAddSceneSlot = () => {
     const nextNum =
-      editableScenes.length > 0
-        ? Math.max(...editableScenes.map((s) => s.scene_number)) + 1
-        : 1;
+      editableScenes.length > 0 ? Math.max(...editableScenes.map((s) => s.scene_number)) + 1 : 1;
     const newScene: Scene = {
       id: `custom_scene_${nextNum}_${Date.now()}`,
       scene_number: nextNum,
@@ -786,6 +783,8 @@ export function RenderVideoTab({
 
   return (
     <div className="mt-6 grid gap-6">
+      <ConcatEmbeddedEditor projectId={projectId} projectTitle={projectTitle} isShort={isShort} />
+
       {/* Overview Banner */}
       <div className="rounded-xl border border-border bg-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">

@@ -18,6 +18,9 @@ import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedYoutubeRouteImport } from './routes/_authenticated/youtube'
+import { Route as ApiConcatEditAssetRouteImport } from './routes/api/concat-edit-asset'
+import { Route as ApiConcatEditExportRegisterRouteImport } from './routes/api/concat-edit-export-register'
+import { Route as ApiConcatEditExportUploadRouteImport } from './routes/api/concat-edit-export-upload'
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
@@ -76,6 +79,23 @@ const AuthenticatedYoutubeRoute = AuthenticatedYoutubeRouteImport.update({
   path: '/youtube',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const ApiConcatEditAssetRoute = ApiConcatEditAssetRouteImport.update({
+  id: '/api/concat-edit-asset',
+  path: '/api/concat-edit-asset',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiConcatEditExportRegisterRoute =
+  ApiConcatEditExportRegisterRouteImport.update({
+    id: '/api/concat-edit-export-register',
+    path: '/api/concat-edit-export-register',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiConcatEditExportUploadRoute =
+  ApiConcatEditExportUploadRouteImport.update({
+    id: '/api/concat-edit-export-upload',
+    path: '/api/concat-edit-export-upload',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiGenerateImageRoute = ApiGenerateImageRouteImport.update({
   id: '/api/generate-image',
   path: '/api/generate-image',
@@ -152,6 +172,9 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/youtube': typeof AuthenticatedYoutubeRoute
+  '/api/concat-edit-asset': typeof ApiConcatEditAssetRoute
+  '/api/concat-edit-export-register': typeof ApiConcatEditExportRegisterRoute
+  '/api/concat-edit-export-upload': typeof ApiConcatEditExportUploadRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
@@ -175,6 +198,9 @@ export interface FileRoutesByTo {
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/youtube': typeof AuthenticatedYoutubeRoute
+  '/api/concat-edit-asset': typeof ApiConcatEditAssetRoute
+  '/api/concat-edit-export-register': typeof ApiConcatEditExportRegisterRoute
+  '/api/concat-edit-export-upload': typeof ApiConcatEditExportUploadRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
@@ -200,6 +226,9 @@ export interface FileRoutesById {
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/_authenticated/youtube': typeof AuthenticatedYoutubeRoute
+  '/api/concat-edit-asset': typeof ApiConcatEditAssetRoute
+  '/api/concat-edit-export-register': typeof ApiConcatEditExportRegisterRoute
+  '/api/concat-edit-export-upload': typeof ApiConcatEditExportUploadRoute
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
@@ -225,6 +254,9 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/youtube'
+    | '/api/concat-edit-asset'
+    | '/api/concat-edit-export-register'
+    | '/api/concat-edit-export-upload'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
@@ -248,6 +280,9 @@ export interface FileRouteTypes {
     | '/settings'
     | '/studio'
     | '/youtube'
+    | '/api/concat-edit-asset'
+    | '/api/concat-edit-export-register'
+    | '/api/concat-edit-export-upload'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
@@ -272,6 +307,9 @@ export interface FileRouteTypes {
     | '/_authenticated/settings'
     | '/_authenticated/studio'
     | '/_authenticated/youtube'
+    | '/api/concat-edit-asset'
+    | '/api/concat-edit-export-register'
+    | '/api/concat-edit-export-upload'
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
@@ -291,6 +329,9 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AuthRoute: typeof AuthRoute
+  ApiConcatEditAssetRoute: typeof ApiConcatEditAssetRoute
+  ApiConcatEditExportRegisterRoute: typeof ApiConcatEditExportRegisterRoute
+  ApiConcatEditExportUploadRoute: typeof ApiConcatEditExportUploadRoute
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
   ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
   ApiHealthRoute: typeof ApiHealthRoute
@@ -369,6 +410,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/youtube'
       preLoaderRoute: typeof AuthenticatedYoutubeRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/concat-edit-asset': {
+      id: '/api/concat-edit-asset'
+      path: '/api/concat-edit-asset'
+      fullPath: '/api/concat-edit-asset'
+      preLoaderRoute: typeof ApiConcatEditAssetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/concat-edit-export-register': {
+      id: '/api/concat-edit-export-register'
+      path: '/api/concat-edit-export-register'
+      fullPath: '/api/concat-edit-export-register'
+      preLoaderRoute: typeof ApiConcatEditExportRegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/concat-edit-export-upload': {
+      id: '/api/concat-edit-export-upload'
+      path: '/api/concat-edit-export-upload'
+      fullPath: '/api/concat-edit-export-upload'
+      preLoaderRoute: typeof ApiConcatEditExportUploadRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/generate-image': {
       id: '/api/generate-image'
@@ -491,6 +553,9 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AuthRoute: AuthRoute,
+  ApiConcatEditAssetRoute: ApiConcatEditAssetRoute,
+  ApiConcatEditExportRegisterRoute: ApiConcatEditExportRegisterRoute,
+  ApiConcatEditExportUploadRoute: ApiConcatEditExportUploadRoute,
   ApiGenerateImageRoute: ApiGenerateImageRoute,
   ApiGenerateMusicRoute: ApiGenerateMusicRoute,
   ApiHealthRoute: ApiHealthRoute,
