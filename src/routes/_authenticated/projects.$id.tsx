@@ -665,9 +665,7 @@ function Workspace() {
     scenesToGenerate: { id: string; scene_number: number; image_url?: string | null }[],
     forceAll = false,
   ) => {
-    const targets = forceAll
-      ? scenesToGenerate
-      : scenesToGenerate.filter((s) => !s.image_url);
+    const targets = forceAll ? scenesToGenerate : scenesToGenerate.filter((s) => !s.image_url);
 
     if (targets.length === 0) return;
 
@@ -676,23 +674,36 @@ function Workspace() {
     setError("");
 
     let errors = 0;
+    let lastError = "";
     for (let i = 0; i < targets.length; i++) {
       if (cancelBatchRef.current) break;
       const s = targets[i]!;
-      setBatchImageProgress({ current: i + 1, total: targets.length, active: true, errorCount: errors });
+      setBatchImageProgress({
+        current: i + 1,
+        total: targets.length,
+        active: true,
+        errorCount: errors,
+      });
       try {
         await generateSceneImage(s.id);
         await qc.invalidateQueries({ queryKey: ["project", id] });
       } catch (err) {
         console.error(`Failed to generate image for scene ${s.scene_number}:`, err);
         errors++;
+        lastError = err instanceof Error ? err.message : "Image generation failed.";
+        if (/402|payment|credits|429|quota|rate limit/i.test(lastError)) {
+          cancelBatchRef.current = true;
+          break;
+        }
       }
     }
 
     setBatchImageProgress(null);
     await qc.invalidateQueries({ queryKey: ["project", id] });
     if (errors > 0) {
-      setError(`Batch generation finished with ${errors} issue(s). Click individual scenes to retry.`);
+      setError(
+        `${lastError} Batch stopped after ${errors} failed image(s). Add provider credits/quota or choose a working image model in Settings.`,
+      );
     }
   };
 
@@ -728,17 +739,20 @@ function Workspace() {
     researchPackageClaims.length > 0 &&
     researchPackageClaims.every((claim) => claim.status === "verified");
   const researchUnresolvedQuestions = Array.isArray(data.researchPackage?.unresolved_questions)
-    ? data.researchPackage.unresolved_questions.filter(
-        (question): question is string =>
-          typeof question === "string" &&
-          question !== "Research quotations and claims remain unverified until a human reviewer approves the evidence.",
-      ).filter(
-        (question) =>
-          !(
-            allResearchClaimsVerified &&
-            /^\d+ claim\(s\) have contradictory source evidence\.$/.test(question)
-          ),
-      )
+    ? data.researchPackage.unresolved_questions
+        .filter(
+          (question): question is string =>
+            typeof question === "string" &&
+            question !==
+              "Research quotations and claims remain unverified until a human reviewer approves the evidence.",
+        )
+        .filter(
+          (question) =>
+            !(
+              allResearchClaimsVerified &&
+              /^\d+ claim\(s\) have contradictory source evidence\.$/.test(question)
+            ),
+        )
     : [];
   const researchApprovalReady =
     data.researchPackage?.review_status === "review_required" &&
@@ -761,8 +775,8 @@ function Workspace() {
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             {isShort ? "60s Vertical (9:16)" : `${project.duration_minutes} min`} ·{" "}
-            {project.content_pillar ?? "no pillar"} · {scenes.length} scenes · {script?.word_count ?? 0}{" "}
-            words
+            {project.content_pillar ?? "no pillar"} · {scenes.length} scenes ·{" "}
+            {script?.word_count ?? 0} words
           </p>
         </div>
 
@@ -849,7 +863,9 @@ function Workspace() {
                 <span>Production Issue or State Mismatch Detected</span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {project.bg_error || error || "A production step encountered an error or is out of sync."}
+                {project.bg_error ||
+                  error ||
+                  "A production step encountered an error or is out of sync."}
               </p>
             </div>
             <button
@@ -896,9 +912,8 @@ function Workspace() {
                 Publishing is unavailable until migrations 0007 and 0008 are applied.{" "}
                 {data.publishingGate?.error}
               </p>
-            ) : data.publishingGate.blockers.filter(
-                (blocker) => blocker.blocker_count > 0,
-              ).length > 0 ? (
+            ) : data.publishingGate.blockers.filter((blocker) => blocker.blocker_count > 0).length >
+              0 ? (
               <ul className="grid gap-2 text-sm">
                 {data.publishingGate.blockers
                   .filter((blocker) => blocker.blocker_count > 0)
@@ -1082,7 +1097,10 @@ function Workspace() {
                 <select
                   value={researchSettings.maxRequests}
                   onChange={(event) =>
-                    setResearchSettings((current) => ({ ...current, maxRequests: event.target.value }))
+                    setResearchSettings((current) => ({
+                      ...current,
+                      maxRequests: event.target.value,
+                    }))
                   }
                   className="rounded-md border border-border bg-background px-3 py-2 text-sm"
                 >
@@ -1153,7 +1171,8 @@ function Workspace() {
                 />
               </label>
               <span className="pb-2 text-xs text-muted-foreground">
-                Open-access search (OpenAlex / arXiv / Wikimedia) + optional HTTPS reference URLs · human review required
+                Open-access search (OpenAlex / arXiv / Wikimedia) + optional HTTPS reference URLs ·
+                human review required
               </span>
               <label className="grid w-full gap-1 text-xs font-medium">
                 Optional HTTPS reference URLs (one per line, up to 5)
@@ -1240,11 +1259,11 @@ function Workspace() {
                   </div>
                 )}
                 {researchUnresolvedQuestions.length > 0 && (
-                    <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">
-                      {researchUnresolvedQuestions.map((question, index) => (
-                        <li key={`${index}-${question}`}>{question}</li>
-                      ))}
-                    </ul>
+                  <ul className="list-disc space-y-1 pl-5 text-xs text-amber-700 dark:text-amber-300">
+                    {researchUnresolvedQuestions.map((question, index) => (
+                      <li key={`${index}-${question}`}>{question}</li>
+                    ))}
+                  </ul>
                 )}
                 {data.researchPackage.review_status === "review_required" && (
                   <Action
@@ -1284,7 +1303,10 @@ function Workspace() {
                       {evidenceRows.length ? (
                         <ul className="mt-2 grid gap-2">
                           {evidenceRows.map((evidence) => (
-                            <li key={evidence.id} className="rounded border border-border/70 p-2 text-xs">
+                            <li
+                              key={evidence.id}
+                              className="rounded border border-border/70 p-2 text-xs"
+                            >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span>
                                   {evidence.support_position} · {evidence.reviewer_decision}
@@ -1334,7 +1356,9 @@ function Workspace() {
                               </div>
                               {evidence.quotation && <p className="mt-2">“{evidence.quotation}”</p>}
                               {evidence.location && (
-                                <p className="mt-1 text-muted-foreground">Location: {evidence.location}</p>
+                                <p className="mt-1 text-muted-foreground">
+                                  Location: {evidence.location}
+                                </p>
                               )}
                             </li>
                           ))}
@@ -1411,12 +1435,16 @@ function Workspace() {
               <p className="text-sm text-destructive">
                 {data?.publishingGate.error ?? "Publish safety gate is unavailable."}
               </p>
-            ) : data.publishingGate.blockers.filter((blocker) => blocker.blocker_count > 0).length > 0 ? (
+            ) : data.publishingGate.blockers.filter((blocker) => blocker.blocker_count > 0).length >
+              0 ? (
               <ul className="grid gap-2 text-sm">
                 {data.publishingGate.blockers
                   .filter((blocker) => blocker.blocker_count > 0)
                   .map((blocker) => (
-                    <li key={blocker.category} className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+                    <li
+                      key={blocker.category}
+                      className="rounded-md border border-destructive/30 bg-destructive/10 p-3"
+                    >
                       <span className="font-semibold text-destructive">
                         {blocker.category.replace("_", " ")}
                       </span>
@@ -1440,7 +1468,9 @@ function Workspace() {
                 {(data?.researchSources ?? []).map((source: any) => (
                   <li key={source.id} className="rounded-md border border-border p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold">{source.title || source.source_url || "Untitled source"}</span>
+                      <span className="font-semibold">
+                        {source.title || source.source_url || "Untitled source"}
+                      </span>
                       <span className="rounded-full border border-border px-2 py-0.5 text-[10px] uppercase">
                         {source.verification_status?.replace("_", " ")}
                       </span>
@@ -1449,7 +1479,9 @@ function Workspace() {
                       <p className="mt-1 text-xs text-muted-foreground">{source.publisher}</p>
                     )}
                     {source.source_url && (
-                      <p className="mt-1 break-all text-xs text-muted-foreground">{source.source_url}</p>
+                      <p className="mt-1 break-all text-xs text-muted-foreground">
+                        {source.source_url}
+                      </p>
                     )}
                   </li>
                 ))}
@@ -1470,11 +1502,11 @@ function Workspace() {
                       </span>
                       <span className="text-muted-foreground">{evidence.reviewer_decision}</span>
                     </div>
-                    {evidence.quotation && (
-                      <p className="mt-2 text-sm">"{evidence.quotation}"</p>
-                    )}
+                    {evidence.quotation && <p className="mt-2 text-sm">"{evidence.quotation}"</p>}
                     {evidence.location && (
-                      <p className="mt-1 text-xs text-muted-foreground">Location: {evidence.location}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Location: {evidence.location}
+                      </p>
                     )}
                   </li>
                 ))}
@@ -1526,11 +1558,15 @@ function Workspace() {
                     <div className="flex flex-wrap justify-between gap-2">
                       <span>{snapshot.capture_status}</span>
                       <span className="text-xs text-muted-foreground">
-                        {snapshot.checksum_sha256 ? `${snapshot.checksum_sha256.slice(0, 12)}…` : "No checksum"}
+                        {snapshot.checksum_sha256
+                          ? `${snapshot.checksum_sha256.slice(0, 12)}…`
+                          : "No checksum"}
                       </span>
                     </div>
                     {snapshot.final_url && (
-                      <p className="mt-1 break-all text-xs text-muted-foreground">{snapshot.final_url}</p>
+                      <p className="mt-1 break-all text-xs text-muted-foreground">
+                        {snapshot.final_url}
+                      </p>
                     )}
                   </li>
                 ))}
@@ -1562,7 +1598,8 @@ function Workspace() {
                 </span>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Generate visual scene images for every beat. Uses your preferred compatible image model automatically.
+                Generate visual scene images for every beat. Uses your preferred compatible image
+                model automatically.
               </p>
             </div>
 
@@ -1596,7 +1633,8 @@ function Workspace() {
                     >
                       <Sparkles className="h-4 w-4" />
                       <span>
-                        Generate All Scene Images ({scenes.filter((s) => !s.image_url).length} missing)
+                        Generate All Scene Images ({scenes.filter((s) => !s.image_url).length}{" "}
+                        missing)
                       </span>
                     </button>
                   ) : (
@@ -1618,40 +1656,40 @@ function Workspace() {
           <div className="grid gap-3">
             {scenes.length === 0 && <p className="text-sm text-muted-foreground">No scenes yet.</p>}
             {scenes.map((s) => (
-            <article key={s.id} className="rounded-xl border border-border bg-card p-4">
-              <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                Scene {String(s.scene_number).padStart(3, "0")} · {Number(s.duration_seconds)}s ·{" "}
-                {s.emotion} · {s.camera}
-              </p>
-              <p className="mt-2 text-sm">{s.narration}</p>
-              {s.image_url && (
-                <a
-                  href={s.image_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-3 block max-w-2xl"
-                >
-                  <img
-                    src={s.image_url}
-                    alt={`Generated image for scene ${s.scene_number}`}
-                    loading="lazy"
-                    className="w-full rounded-lg border border-border object-cover"
-                  />
-                </a>
-              )}
-              <p className="mt-2 text-xs text-muted-foreground">{s.image_prompt}</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <CopyButton text={s.image_prompt ?? ""} label="Copy prompt" />
-                <Action
-                  busy={busy === `image-${s.id}`}
-                  onClick={() => act(`image-${s.id}`, () => generateSceneImage(s.id))}
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  {s.image_url ? "Regenerate image" : "Generate image"}
-                </Action>
-              </div>
-            </article>
-          ))}
+              <article key={s.id} className="rounded-xl border border-border bg-card p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                  Scene {String(s.scene_number).padStart(3, "0")} · {Number(s.duration_seconds)}s ·{" "}
+                  {s.emotion} · {s.camera}
+                </p>
+                <p className="mt-2 text-sm">{s.narration}</p>
+                {s.image_url && (
+                  <a
+                    href={s.image_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 block max-w-2xl"
+                  >
+                    <img
+                      src={s.image_url}
+                      alt={`Generated image for scene ${s.scene_number}`}
+                      loading="lazy"
+                      className="w-full rounded-lg border border-border object-cover"
+                    />
+                  </a>
+                )}
+                <p className="mt-2 text-xs text-muted-foreground">{s.image_prompt}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <CopyButton text={s.image_prompt ?? ""} label="Copy prompt" />
+                  <Action
+                    busy={busy === `image-${s.id}`}
+                    onClick={() => act(`image-${s.id}`, () => generateSceneImage(s.id))}
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    {s.image_url ? "Regenerate image" : "Generate image"}
+                  </Action>
+                </div>
+              </article>
+            ))}
           </div>
         </div>
       )}

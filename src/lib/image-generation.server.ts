@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
+import { getMediaConfigCandidates, type MediaConfig } from "@/lib/openrouter-media-settings.server";
 import { readImagePayload } from "@/lib/image-generation";
 import { fetchWithProviderRetry, openRouterHeaders } from "@/lib/provider-http";
 
@@ -90,9 +90,9 @@ export async function generateProjectImageAsset({
     throw new ImageGenerationError("Could not load your image model settings.", 500);
   }
 
-  let mediaConfig: ReturnType<typeof getMediaConfig>;
+  let mediaConfigCandidates: MediaConfig[];
   try {
-    mediaConfig = getMediaConfig(userSettings?.prefs ?? {}, "image");
+    mediaConfigCandidates = getMediaConfigCandidates(userSettings?.prefs ?? {}, "image");
   } catch (error) {
     throw new ImageGenerationError(
       error instanceof Error ? error.message : "OpenRouter image settings are incomplete.",
@@ -205,7 +205,9 @@ export async function generateProjectImageAsset({
       .eq("project_id", projectId)
       .maybeSingle();
     if (metadataError) throw new ImageGenerationError("Could not load thumbnail details.", 500);
-    thumbnailTitle = String(metadata?.selected_title ?? project.title ?? project.topic ?? "New video");
+    thumbnailTitle = String(
+      metadata?.selected_title ?? project.title ?? project.topic ?? "New video",
+    );
     const titleOptions: unknown[] = Array.isArray(metadata?.title_options)
       ? metadata.title_options
       : [];
@@ -250,56 +252,87 @@ export async function generateProjectImageAsset({
     negative ? ` Avoid: ${negative}` : ""
   }`;
 
-  let upstream: Response;
-  try {
-    upstream =
-      mediaConfig.provider === "gemini"
-        ? await fetchWithProviderRetry(
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "Api-Revision": "2026-05-20",
-                "x-goog-api-key": mediaConfig.apiKey,
+  let upstream: Response | null = null;
+  let mediaConfig: MediaConfig | null = null;
+  const providerErrors: string[] = [];
+  for (const candidate of mediaConfigCandidates) {
+    try {
+      const candidateResponse =
+        candidate.provider === "gemini"
+          ? await fetchWithProviderRetry(
+              "https://generativelanguage.googleapis.com/v1beta/interactions",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "Api-Revision": "2026-05-20",
+                  "x-goog-api-key": candidate.apiKey,
+                },
+                body: JSON.stringify({
+                  model: candidate.model,
+                  input: imagePrompt,
+                }),
               },
-              body: JSON.stringify({
-                model: mediaConfig.model,
-                input: imagePrompt,
-              }),
-            },
-            { timeoutMs: 120_000 },
-          )
-        : await fetchWithProviderRetry(
-            "https://openrouter.ai/api/v1/images",
-            {
-              method: "POST",
-              headers: openRouterHeaders(mediaConfig.apiKey, {
-                "Content-Type": "application/json",
-              }),
-              body: JSON.stringify({
-                model: mediaConfig.model,
-                prompt: imagePrompt,
-                aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
-                output_format: "png",
-                provider: { allow_fallbacks: true },
-              }),
-            },
-            { timeoutMs: 120_000 },
-          );
-  } catch {
-    throw new ImageGenerationError("The image provider could not be reached. Try again shortly.", 502);
-  }
-
-  if (!upstream.ok) {
-    if (upstream.status === 429) {
-      throw new ImageGenerationError(
-        "The image provider is rate-limiting requests. Try again shortly.",
-        429,
+              { timeoutMs: 120_000 },
+            )
+          : await fetchWithProviderRetry(
+              "https://openrouter.ai/api/v1/images",
+              {
+                method: "POST",
+                headers: openRouterHeaders(candidate.apiKey, {
+                  "Content-Type": "application/json",
+                }),
+                body: JSON.stringify({
+                  model: candidate.model,
+                  prompt: imagePrompt,
+                  aspect_ratio: target === "thumbnail" ? "16:9" : aspectRatio,
+                  output_format: "png",
+                  provider: { allow_fallbacks: true },
+                }),
+              },
+              { timeoutMs: 120_000 },
+            );
+      if (candidateResponse.ok) {
+        upstream = candidateResponse;
+        mediaConfig = candidate;
+        break;
+      }
+      const body = (
+        await candidateResponse
+          .clone()
+          .text()
+          .catch(() => "")
+      ).slice(0, 500);
+      const providerName = candidate.provider === "gemini" ? "Gemini" : "OpenRouter";
+      if (candidateResponse.status === 402) {
+        providerErrors.push(`${providerName}: payment or credits required (${candidate.model})`);
+      } else if (candidateResponse.status === 429) {
+        providerErrors.push(`${providerName}: quota or rate limit reached (${candidate.model})`);
+      } else if (candidateResponse.status >= 400) {
+        providerErrors.push(
+          `${providerName}: HTTP ${candidateResponse.status}${body ? ` — ${body.replace(/\s+/g, " ").slice(0, 220)}` : ""}`,
+        );
+      }
+    } catch (error) {
+      providerErrors.push(
+        `${candidate.provider === "gemini" ? "Gemini" : "OpenRouter"}: ${
+          error instanceof Error ? error.message : "provider request failed"
+        }`,
       );
     }
-    console.error(`[generate-image] ${mediaConfig.provider} returned HTTP ${upstream.status}.`);
-    throw new ImageGenerationError("The image provider could not complete the request.", 502);
+  }
+
+  if (!upstream || !mediaConfig) {
+    console.error(`[generate-image] Provider attempts failed: ${providerErrors.join(" | ")}`);
+    const summary =
+      providerErrors.find((error) => /402|payment|credits/i.test(error)) ??
+      providerErrors.find((error) => /429|quota|rate limit/i.test(error)) ??
+      providerErrors.join(" | ") ??
+      "No image provider returned a successful response.";
+    throw new ImageGenerationError(
+      `${summary}. Add valid image-provider credits or choose a working image model in Settings.`,
+      providerErrors.some((error) => /429|rate limit|quota/i.test(error)) ? 429 : 502,
+    );
   }
 
   let upstreamPayload: unknown;

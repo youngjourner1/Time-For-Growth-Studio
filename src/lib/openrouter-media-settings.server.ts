@@ -36,7 +36,7 @@ function savedKeyFor(
 
 const PREFERRED_MODELS: Record<MediaProvider, Record<MediaKind, string>> = {
   gemini: {
-    image: "imagen-3.0-generate-002",
+    image: "gemini-2.5-flash-image",
     audio: "gemini-2.5-flash-preview-tts",
   },
   openrouter: {
@@ -126,6 +126,88 @@ export function getMediaConfig(prefsValue: unknown, kind: MediaKind): MediaConfi
   }
 
   throw new Error(`Choose a ${provider} key and ${kind} model in Settings first.`);
+}
+
+export function getMediaConfigCandidates(prefsValue: unknown, kind: MediaKind): MediaConfig[] {
+  const candidates: MediaConfig[] = [];
+  if (isRecord(prefsValue)) {
+    const keys = Array.isArray(prefsValue["custom_ai_keys"]) ? prefsValue["custom_ai_keys"] : [];
+    const selectedProvider =
+      prefsValue[`${kind}_provider`] === "gemini" || prefsValue[`${kind}_provider`] === "openrouter"
+        ? (prefsValue[`${kind}_provider`] as MediaProvider)
+        : "openrouter";
+    const selectedKeyId = prefsValue[`${kind}_key_id`] ?? prefsValue[`openrouter_${kind}_key_id`];
+    const selectedModel = prefsValue[`${kind}_model`] ?? prefsValue[`openrouter_${kind}_model`];
+
+    if (
+      typeof selectedKeyId === "string" &&
+      selectedKeyId &&
+      typeof selectedModel === "string" &&
+      selectedModel
+    ) {
+      try {
+        candidates.push({
+          provider: selectedProvider,
+          model: selectedModel,
+          apiKey: savedKeyFor(prefsValue, selectedProvider, selectedKeyId),
+        });
+      } catch {
+        // A stale/deleted saved key should not block server or alternate-key fallback.
+      }
+    }
+
+    for (const provider of ["gemini", "openrouter"] as const) {
+      for (const item of keys) {
+        if (
+          isRecord(item) &&
+          item["provider"] === provider &&
+          item["enabled"] !== false &&
+          typeof item["apiKey"] === "string" &&
+          item["apiKey"].trim()
+        ) {
+          const model =
+            typeof selectedModel === "string" && selectedModel.trim()
+              ? selectedModel.trim()
+              : PREFERRED_MODELS[provider][kind];
+          try {
+            candidates.push({
+              provider,
+              model,
+              apiKey: decryptUserSecret(String(item["apiKey"])),
+            });
+          } catch {
+            // Skip keys that use an invalid or old encryption configuration.
+          }
+        }
+      }
+    }
+  }
+
+  const serverGemini = process.env["GEMINI_API_KEY"]?.trim();
+  if (serverGemini) {
+    candidates.push({
+      provider: "gemini",
+      model: PREFERRED_MODELS.gemini[kind],
+      apiKey: serverGemini,
+    });
+  }
+  const serverOpenRouter = process.env["OPENROUTER_API_KEY"]?.trim();
+  if (serverOpenRouter) {
+    candidates.push({
+      provider: "openrouter",
+      model: PREFERRED_MODELS.openrouter[kind],
+      apiKey: serverOpenRouter,
+    });
+  }
+
+  const unique = new Map<string, MediaConfig>();
+  for (const candidate of candidates) {
+    unique.set(`${candidate.provider}:${candidate.model}:${candidate.apiKey}`, candidate);
+  }
+  if (!unique.size) {
+    throw new Error(`Choose a ${kind} key and model in Settings first.`);
+  }
+  return [...unique.values()];
 }
 
 export function getOpenRouterMediaConfig(

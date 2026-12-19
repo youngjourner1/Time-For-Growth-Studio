@@ -131,7 +131,8 @@ export async function runStandaloneShortScriptCore({
   data: { projectId: string; force?: boolean; repairInstructions?: string[] };
 }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
-  const hookData = ((ctx.project.pipeline ?? {}) as any).short_hook as StandaloneShortHookOutput | undefined;
+  const hookData = ((ctx.project.pipeline ?? {}) as any).short_hook as
+    StandaloneShortHookOutput | undefined;
 
   let usedProvider: { name: string; model: string } | undefined;
   const cached = data.force
@@ -332,7 +333,13 @@ Requirements for every scene:
       output: out,
       provider: usedProvider ?? null,
     });
-    await logUsage(context.supabase, context.userId, data.projectId, "short_storyboard", usedProvider);
+    await logUsage(
+      context.supabase,
+      context.userId,
+      data.projectId,
+      "short_storyboard",
+      usedProvider,
+    );
   }
 
   // Persist into the scenes table so the Storyboard tab, image generator, and CapCut export can use them!
@@ -443,7 +450,13 @@ Requirements:
       output: out,
       provider: usedProvider ?? null,
     });
-    await logUsage(context.supabase, context.userId, data.projectId, "short_metadata", usedProvider);
+    await logUsage(
+      context.supabase,
+      context.userId,
+      data.projectId,
+      "short_metadata",
+      usedProvider,
+    );
   }
 
   // Save into metadata table
@@ -528,10 +541,12 @@ export async function runStandaloneShortCaptionsCore({
     })
     .join("\n");
 
-  const { error: captionError } = await context.supabase.from("captions").upsert(
-    { project_id: data.projectId, srt, updated_at: new Date().toISOString() },
-    { onConflict: "project_id" },
-  );
+  const { error: captionError } = await context.supabase
+    .from("captions")
+    .upsert(
+      { project_id: data.projectId, srt, updated_at: new Date().toISOString() },
+      { onConflict: "project_id" },
+    );
   if (captionError) throw new Error(`Could not save captions: ${captionError.message}`);
 
   const ctx = await loadContext(context.supabase as any, data.projectId);
@@ -553,17 +568,30 @@ export async function runStandaloneShortQCCore({
       .from("scripts")
       .select("body,word_count")
       .eq("project_id", data.projectId)
+      .order("version", { ascending: false })
+      .limit(1)
       .maybeSingle(),
-    context.supabase.from("scenes").select("*").eq("project_id", data.projectId).order("scene_number"),
-    context.supabase.from("metadata").select("*").eq("project_id", data.projectId).maybeSingle(),
-    context.supabase.from("captions").select("id,srt").eq("project_id", data.projectId).maybeSingle(),
+    context.supabase
+      .from("scenes")
+      .select("*")
+      .eq("project_id", data.projectId)
+      .order("scene_number"),
+    context.supabase
+      .from("metadata")
+      .select("*")
+      .eq("project_id", data.projectId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    context.supabase
+      .from("captions")
+      .select("id,srt")
+      .eq("project_id", data.projectId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ]);
-  if (
-    scriptResult.error ||
-    scenesResult.error ||
-    metadataResult.error ||
-    captionsResult.error
-  ) {
+  if (scriptResult.error || scenesResult.error || metadataResult.error || captionsResult.error) {
     throw new Error("Could not load all inputs required for the short-form quality check.");
   }
 
@@ -587,7 +615,11 @@ export async function runStandaloneShortQCCore({
         note: `Script is ${words} words. For a 60s short, fast speech (~2.8 words/sec) is recommended.`,
       });
     } else {
-      findings.push({ area: "Script Length", verdict: "PASS", note: `Script length is optimal (${words} words).` });
+      findings.push({
+        area: "Script Length",
+        verdict: "PASS",
+        note: `Script length is optimal (${words} words).`,
+      });
     }
   }
 
@@ -599,13 +631,25 @@ export async function runStandaloneShortQCCore({
       note: `Only ${scenes.length} scenes found. Vertical shorts require at least 4 scenes.`,
     });
   } else {
-    findings.push({ area: "Storyboard Scenes", verdict: "PASS", note: `${scenes.length} visual scenes generated.` });
+    findings.push({
+      area: "Storyboard Scenes",
+      verdict: "PASS",
+      note: `${scenes.length} visual scenes generated.`,
+    });
   }
 
   if (scenes.some((s) => !s.image_prompt?.trim())) {
-    findings.push({ area: "Image Prompts", verdict: "FAIL", note: "One or more scenes is missing an image prompt." });
+    findings.push({
+      area: "Image Prompts",
+      verdict: "FAIL",
+      note: "One or more scenes is missing an image prompt.",
+    });
   } else {
-    findings.push({ area: "Image Prompts", verdict: "PASS", note: "All scene image prompts are complete." });
+    findings.push({
+      area: "Image Prompts",
+      verdict: "PASS",
+      note: "All scene image prompts are complete.",
+    });
   }
 
   // 3. Metadata & Captions
@@ -654,7 +698,13 @@ export async function runStandaloneShortQCCore({
     },
   });
   findings.push(...editorialReview.findings);
-  await logUsage(context.supabase, context.userId, data.projectId, "short_editorial_review", reviewProvider);
+  await logUsage(
+    context.supabase,
+    context.userId,
+    data.projectId,
+    "short_editorial_review",
+    reviewProvider,
+  );
 
   const hasIssues = hasBlockingEditorialFinding(findings);
   const status = hasIssues ? "NEEDS_ATTENTION" : "READY_TO_RENDER";
@@ -673,12 +723,10 @@ export async function runStandaloneShortQCCore({
 
   const qcWrite = latestQC
     ? await context.supabase
-      .from("quality_checks")
-      .update({ status, findings: findings as any })
-      .eq("id", latestQC.id)
-    : await context.supabase
-      .from("quality_checks")
-      .insert({
+        .from("quality_checks")
+        .update({ status, findings: findings as any })
+        .eq("id", latestQC.id)
+    : await context.supabase.from("quality_checks").insert({
         project_id: data.projectId,
         scope: "final",
         status,
@@ -696,7 +744,9 @@ export async function runStandaloneShortQCCore({
       findings,
     });
   if (policyReviewError) {
-    throw new Error(`Could not save the content policy review history: ${policyReviewError.message}`);
+    throw new Error(
+      `Could not save the content policy review history: ${policyReviewError.message}`,
+    );
   }
 
   await markStage(context.supabase, ctx.project, "short_qc", status, context.lockToken);

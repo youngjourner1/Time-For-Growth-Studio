@@ -10,9 +10,15 @@ export const Route = createFileRoute("/_authenticated/studio")({
   head: () => ({
     meta: [
       { title: "Dashboard — Time For Growth Studio" },
-      { name: "description", content: "Every project, its pipeline progress and what still needs your attention." },
+      {
+        name: "description",
+        content: "Every project, its pipeline progress and what still needs your attention.",
+      },
       { property: "og:title", content: "Studio dashboard" },
-      { property: "og:description", content: "Track scripts, storyboards, images and YouTube packs." },
+      {
+        property: "og:description",
+        content: "Track scripts, storyboards, images and YouTube packs.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -20,7 +26,15 @@ export const Route = createFileRoute("/_authenticated/studio")({
   component: Dashboard,
 });
 
-const STAGES = ["foundation", "script", "fact_check", "storyboard", "metadata", "captions", "qc"] as const;
+const STAGES = [
+  "foundation",
+  "script",
+  "fact_check",
+  "storyboard",
+  "metadata",
+  "captions",
+  "qc",
+] as const;
 const LABELS: Record<string, string> = {
   foundation: "Research",
   script: "Script",
@@ -59,10 +73,27 @@ function Dashboard() {
   const removeProject = async (e: React.MouseEvent, id: string, title: string) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!window.confirm(`Delete "${title}"? This removes the project and all its scenes, scripts and metadata. This cannot be undone.`)) return;
+    if (
+      !window.confirm(
+        `Delete "${title}"? This removes the project and all its scenes, scripts and metadata. This cannot be undone.`,
+      )
+    )
+      return;
     setDeletingId(id);
     try {
       await deleteProject({ data: { id } });
+      qc.setQueryData(["workspace"], (current: unknown) => {
+        if (!current || typeof current !== "object") return current;
+        const workspace = current as {
+          projects?: Array<{ id: string }>;
+          sceneStats?: Array<{ project_id: string }>;
+        };
+        return {
+          ...workspace,
+          projects: (workspace.projects ?? []).filter((project) => project.id !== id),
+          sceneStats: (workspace.sceneStats ?? []).filter((scene) => scene.project_id !== id),
+        };
+      });
       await qc.invalidateQueries({ queryKey: ["workspace"] });
     } catch (err) {
       window.alert((err as Error).message);
@@ -84,9 +115,10 @@ function Dashboard() {
         <div role="alert" className="max-w-2xl space-y-3 rounded-md border border-border p-5">
           <h1 className="font-display text-xl">DATABASE SETUP REQUIRED</h1>
           <p className="text-sm text-muted-foreground">
-            This Supabase project is missing the app tables. In Supabase Dashboard, open SQL Editor
-            and run the four files in <code>drizzle/migrations</code> in numeric order, from{" "}
-            <code>0000</code> through <code>0003</code>.
+            This Supabase project is missing app tables or the authenticated project schema. In
+            Supabase Dashboard, open SQL Editor and apply all files in{" "}
+            <code>drizzle/migrations</code> in numeric order from <code>0000</code> through the
+            latest migration. Do not delete or recreate existing projects.
           </p>
           <button
             type="button"
@@ -121,8 +153,8 @@ function Dashboard() {
 
       {projects.length === 0 && (
         <p className="mt-8 rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground">
-          Nothing here yet. Start with an idea and the studio will build the whole episode pack around
-          it.
+          Nothing here yet. Start with an idea and the studio will build the whole episode pack
+          around it.
         </p>
       )}
 
@@ -136,66 +168,66 @@ function Dashboard() {
           const done = currentStages.filter((s) => pipeline[s]).length;
 
           return (
-            <Link
+            <div
               key={p.id}
-              to="/projects/$id"
-              params={{ id: p.id }}
-              className="rounded-xl border border-border bg-card p-5 transition-colors hover:border-foreground"
+              className="relative rounded-xl border border-border bg-card p-5 transition-colors hover:border-foreground"
             >
-              <div className="flex flex-wrap items-center gap-2">
-                {isShort && (
-                  <span className="rounded bg-primary/15 text-primary text-[10px] font-mono px-1.5 py-0.5 uppercase tracking-wider font-semibold">
-                    ⚡ Standalone Short
-                  </span>
-                )}
-                <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                  {isShort ? "60s Vertical" : `${p.duration_minutes} min`} · {p.content_pillar ?? "no pillar"} ·{" "}
-                  {scenesByProject.get(p.id) ?? 0} scenes
-                </p>
-              </div>
-              <div className="mt-2 flex items-start justify-between gap-2">
-                <h2 className="font-display text-lg leading-tight tracking-tight">{p.title}</h2>
-                <button
-                  type="button"
-                  aria-label="Delete project"
-                  title="Delete project"
-                  disabled={deletingId === p.id}
-                  onClick={(e) => void removeProject(e, p.id, p.title)}
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive disabled:opacity-50"
-                >
-                  {deletingId === p.id ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-4 w-4" />
+              <Link to="/projects/$id" params={{ id: p.id }} className="block pr-10">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isShort && (
+                    <span className="rounded bg-primary/15 text-primary text-[10px] font-mono px-1.5 py-0.5 uppercase tracking-wider font-semibold">
+                      ⚡ Standalone Short
+                    </span>
                   )}
-                </button>
-              </div>
-              <div className="mt-4 h-1.5 w-full rounded-full bg-secondary">
-                <div
-                  className="h-1.5 rounded-full bg-foreground"
-                  style={{ width: `${(done / currentStages.length) * 100}%` }}
-                />
-              </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {currentStages.map((s) => (
-                  <span
-                    key={s}
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                      pipeline[s]
-                        ? "border-foreground text-foreground"
-                        : "border-border text-muted-foreground"
-                    }`}
-                  >
-                    {currentLabels[s]}
-                  </span>
-                ))}
-              </div>
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                    {isShort ? "60s Vertical" : `${p.duration_minutes} min`} ·{" "}
+                    {p.content_pillar ?? "no pillar"} · {scenesByProject.get(p.id) ?? 0} scenes
+                  </p>
+                </div>
+                <div className="mt-2">
+                  <h2 className="font-display text-lg leading-tight tracking-tight">{p.title}</h2>
+                </div>
+                <div className="mt-4 h-1.5 w-full rounded-full bg-secondary">
+                  <div
+                    className="h-1.5 rounded-full bg-foreground"
+                    style={{ width: `${(done / currentStages.length) * 100}%` }}
+                  />
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {currentStages.map((s) => (
+                    <span
+                      key={s}
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        pipeline[s]
+                          ? "border-foreground text-foreground"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {currentLabels[s]}
+                    </span>
+                  ))}
+                </div>
+              </Link>
+              <button
+                type="button"
+                aria-label="Delete project"
+                title="Delete project"
+                disabled={deletingId === p.id}
+                onClick={(e) => void removeProject(e, p.id, p.title)}
+                className="absolute right-3 top-3 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive disabled:opacity-50"
+              >
+                {deletingId === p.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+              </button>
               {(isIncomplete(pipeline) || pipeline[qcKey] === "NEEDS_ATTENTION") && (
                 <div className="mt-4">
                   <ContinueButton projectId={p.id} />
                 </div>
               )}
-            </Link>
+            </div>
           );
         })}
       </div>

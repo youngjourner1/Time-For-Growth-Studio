@@ -165,7 +165,7 @@ export function RenderVideoTab({
     if (scenes && scenes.length > 0 && editableScenes.length === 0) {
       setEditableScenes(scenes);
     }
-  }, [scenes]);
+  }, [scenes, editableScenes.length]);
 
   // Per-scene camera motion, narration, and duration overrides
   const [sceneCameraMotions, setSceneCameraMotions] = useState<Record<number, string>>({});
@@ -243,7 +243,29 @@ export function RenderVideoTab({
 
   // Load recent jobs on mount
   useEffect(() => {
-    fetchRecentJobs();
+    void (async () => {
+      try {
+        const headers = await getRenderAuthHeaders();
+        if (!headers) return;
+        const res = await fetch(`/api/render-video?action=list&projectId=${projectId}`, {
+          headers,
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.jobs && Array.isArray(data.jobs)) {
+          setRecentJobs(data.jobs);
+          const inProgress = data.jobs.find(
+            (job: RenderJob) =>
+              job.status !== "completed" && job.status !== "failed" && job.status !== "cancelled",
+          );
+          if (inProgress) {
+            setActiveJob(inProgress);
+          }
+        }
+      } catch {
+        // Ignore background fetch error
+      }
+    })();
     return () => {
       if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
     };

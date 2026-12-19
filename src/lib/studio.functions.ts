@@ -512,10 +512,10 @@ export const getWorkspace = createServerFn({ method: "GET" })
       context.supabase.from("projects").select("*").order("updated_at", { ascending: false }),
       context.supabase.from("user_settings").select("*").maybeSingle(),
     ]);
-    fail("Could not load channels", channels.error);
-    fail("Could not load characters", characters.error);
     fail("Could not load projects", projects.error);
-    fail("Could not load settings", settings.error);
+    failUnlessOptionalV2SchemaMissing("Could not load channels", channels.error);
+    failUnlessOptionalV2SchemaMissing("Could not load characters", characters.error);
+    failUnlessOptionalV2SchemaMissing("Could not load settings", settings.error);
 
     const projectIds = (projects.data ?? []).map((p) => p.id);
     let sceneStats: { project_id: string; status: string; approval_status: string }[] = [];
@@ -1105,9 +1105,13 @@ export const deleteProject = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => Id.parse(d))
   .middleware([requireSupabaseAuth])
   .handler(async ({ context, data }) => {
-    const { error } = await context.supabase.from("projects").delete().eq("id", data.id);
-    fail("Could not delete the project", error);
-    return { ok: true };
+    const { data: deletedId, error } = await (context.supabase as any).rpc(
+      "delete_project_for_owner",
+      { _project_id: data.id },
+    );
+    if (error) fail("Could not delete the project", error);
+    if (!deletedId) throw new Error("The project could not be deleted. Refresh and try again.");
+    return { ok: true, deletedId };
   });
 
 export const getProjectBundle = createServerFn({ method: "POST" })
@@ -1140,6 +1144,7 @@ export const getProjectBundle = createServerFn({ method: "POST" })
         .select("*")
         .eq("project_id", id)
         .order("created_at", { ascending: false })
+        .limit(1)
         .maybeSingle(),
       context.supabase
         .from("research")
@@ -1159,15 +1164,33 @@ export const getProjectBundle = createServerFn({ method: "POST" })
         .maybeSingle(),
       context.supabase.from("fact_checks").select("*").eq("project_id", id),
       context.supabase.from("scenes").select("*").eq("project_id", id).order("scene_number"),
-      context.supabase.from("metadata").select("*").eq("project_id", id).maybeSingle(),
+      context.supabase
+        .from("metadata")
+        .select("*")
+        .eq("project_id", id)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
       context.supabase.from("thumbnails").select("*").eq("project_id", id),
       context.supabase
         .from("quality_checks")
         .select("*")
         .eq("project_id", id)
         .order("created_at", { ascending: false }),
-      context.supabase.from("captions").select("*").eq("project_id", id).maybeSingle(),
-      context.supabase.from("voiceovers").select("*").eq("project_id", id).maybeSingle(),
+      context.supabase
+        .from("captions")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      context.supabase
+        .from("voiceovers")
+        .select("*")
+        .eq("project_id", id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
       (context.supabase as any)
         .from("research_sources")
         .select("*")

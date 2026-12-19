@@ -10,7 +10,7 @@ const hostProject = resolve(root, "desktop-host/desktop-host.csproj");
 const hubUrl = "http://127.0.0.1:8080/";
 const vite = spawn(
   process.execPath,
-  [viteEntrypoint, "dev", "--host", "127.0.0.1", "--port", "5173", "--strictPort"],
+  [viteEntrypoint, "dev", "--host", "127.0.0.1", "--port", "8080", "--strictPort"],
   { cwd: root, stdio: "inherit", windowsHide: true },
 );
 
@@ -65,7 +65,7 @@ async function main(): Promise<void> {
     console.error(
       `Desktop host could not start${hostExit.error ? `: ${hostExit.error.message}` : ` (exit ${hostExit.code})`}.`,
     );
-    console.info("The Hub web server is still running at http://127.0.0.1:5173/.");
+    console.info("The Hub web server is still running at http://127.0.0.1:8080/.");
     await viteExit;
     process.exitCode = 1;
     return;

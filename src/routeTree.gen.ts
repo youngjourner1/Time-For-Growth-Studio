@@ -15,6 +15,7 @@ import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedCalendarRouteImport } from './routes/_authenticated/calendar'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedCreateRouteImport } from './routes/_authenticated/create'
+import { Route as AuthenticatedRenderRouteImport } from './routes/_authenticated/render'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedStudioRouteImport } from './routes/_authenticated/studio'
 import { Route as AuthenticatedYoutubeRouteImport } from './routes/_authenticated/youtube'
@@ -62,6 +63,11 @@ const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
 const AuthenticatedCreateRoute = AuthenticatedCreateRouteImport.update({
   id: '/create',
   path: '/create',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedRenderRoute = AuthenticatedRenderRouteImport.update({
+  id: '/render',
+  path: '/render',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
@@ -169,6 +175,7 @@ export interface FileRoutesByFullPath {
   '/calendar': typeof AuthenticatedCalendarRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/create': typeof AuthenticatedCreateRoute
+  '/render': typeof AuthenticatedRenderRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/youtube': typeof AuthenticatedYoutubeRoute
@@ -195,6 +202,7 @@ export interface FileRoutesByTo {
   '/calendar': typeof AuthenticatedCalendarRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/create': typeof AuthenticatedCreateRoute
+  '/render': typeof AuthenticatedRenderRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/studio': typeof AuthenticatedStudioRoute
   '/youtube': typeof AuthenticatedYoutubeRoute
@@ -223,6 +231,7 @@ export interface FileRoutesById {
   '/_authenticated/calendar': typeof AuthenticatedCalendarRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/create': typeof AuthenticatedCreateRoute
+  '/_authenticated/render': typeof AuthenticatedRenderRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/studio': typeof AuthenticatedStudioRoute
   '/_authenticated/youtube': typeof AuthenticatedYoutubeRoute
@@ -251,6 +260,7 @@ export interface FileRouteTypes {
     | '/calendar'
     | '/channels'
     | '/create'
+    | '/render'
     | '/settings'
     | '/studio'
     | '/youtube'
@@ -277,6 +287,7 @@ export interface FileRouteTypes {
     | '/calendar'
     | '/channels'
     | '/create'
+    | '/render'
     | '/settings'
     | '/studio'
     | '/youtube'
@@ -304,6 +315,7 @@ export interface FileRouteTypes {
     | '/_authenticated/calendar'
     | '/_authenticated/channels'
     | '/_authenticated/create'
+    | '/_authenticated/render'
     | '/_authenticated/settings'
     | '/_authenticated/studio'
     | '/_authenticated/youtube'
@@ -388,6 +400,13 @@ declare module '@tanstack/react-router' {
       path: '/create'
       fullPath: '/create'
       preLoaderRoute: typeof AuthenticatedCreateRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/render': {
+      id: '/_authenticated/render'
+      path: '/render'
+      fullPath: '/render'
+      preLoaderRoute: typeof AuthenticatedRenderRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings': {
@@ -530,6 +549,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedCalendarRoute: typeof AuthenticatedCalendarRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedCreateRoute: typeof AuthenticatedCreateRoute
+  AuthenticatedRenderRoute: typeof AuthenticatedRenderRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedStudioRoute: typeof AuthenticatedStudioRoute
   AuthenticatedYoutubeRoute: typeof AuthenticatedYoutubeRoute
@@ -540,6 +560,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedCalendarRoute: AuthenticatedCalendarRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedCreateRoute: AuthenticatedCreateRoute,
+  AuthenticatedRenderRoute: AuthenticatedRenderRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedStudioRoute: AuthenticatedStudioRoute,
   AuthenticatedYoutubeRoute: AuthenticatedYoutubeRoute,

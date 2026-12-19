@@ -54,7 +54,15 @@ internal sealed class HubWindow : Form
     {
         try
         {
-            await webView.EnsureCoreWebView2Async();
+            var userDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TimeForGrowth",
+                "WebView2");
+            Directory.CreateDirectory(userDataFolder);
+            var environment = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: userDataFolder);
+            await webView.EnsureCoreWebView2Async(environment);
             webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             webView.Source = hubUrl;
         }

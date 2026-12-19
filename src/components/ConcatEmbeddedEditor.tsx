@@ -234,7 +234,31 @@ export function ConcatEmbeddedEditor({
     }
   }, [edits, selectedEditId]);
 
-  if (!desktopBridge) return null;
+  if (!desktopBridge) {
+    return (
+      <section className="overflow-hidden rounded-xl border border-primary/30 bg-card p-5">
+        <h2 className="flex items-center gap-2 font-display text-lg font-semibold">
+          <MonitorPlay className="h-5 w-5 text-primary" />
+          Edit in Concat
+        </h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          The actual Concat interface is available through the Windows Time For Growth Hub host, not
+          in a regular browser tab.
+        </p>
+        <div className="mt-4 rounded-md border border-border bg-muted/30 p-4 text-sm">
+          <p className="font-semibold">Open the Windows desktop host</p>
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted-foreground">
+            <li>Keep the Hub server running.</li>
+            <li>
+              Run <code>npm run dev</code> in this project, or launch the desktop host executable.
+            </li>
+            <li>Sign in in the desktop Hub window, open this project, then choose Render Video.</li>
+            <li>Create or select an edit and choose Open selected edit.</li>
+          </ol>
+        </div>
+      </section>
+    );
+  }
 
   const selectedEdit = edits?.find((edit) => edit.id === selectedEditId);
   const editorMatchesSelection = Boolean(selectedEdit && connectedEditId === selectedEdit.id);

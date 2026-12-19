@@ -6,10 +6,7 @@ import { z } from "zod";
 import { findVisualStylePreset } from "./visual-styles";
 import { getNichePack } from "./research/niche-packs";
 import { isResearchStale } from "./research/research-core";
-import {
-  getConfiguredShortCount,
-  hasBlockingEditorialFinding,
-} from "./growth/quality-policy";
+import { getConfiguredShortCount, hasBlockingEditorialFinding } from "./growth/quality-policy";
 
 const ProjectInput = z.object({ projectId: z.string().uuid() });
 const WORDS_PER_SECOND = 2.4;
@@ -42,16 +39,27 @@ export async function loadContext(
   if (projectError) throw new Error(`Could not load the project: ${projectError.message}`);
   if (!project) throw new Error("That project was not found.");
   const { data: channel, error: channelError } = project.channel_id
-    ? await supabase.from("channels").select("*").eq("id", project.channel_id).eq("user_id", project.user_id).maybeSingle()
+    ? await supabase
+        .from("channels")
+        .select("*")
+        .eq("id", project.channel_id)
+        .eq("user_id", project.user_id)
+        .maybeSingle()
     : { data: null, error: null };
   if (channelError) throw new Error(`Could not load the channel: ${channelError.message}`);
   const { data: character, error: characterError } = project.character_id
-    ? await supabase.from("characters").select("*").eq("id", project.character_id).eq("user_id", project.user_id).maybeSingle()
+    ? await supabase
+        .from("characters")
+        .select("*")
+        .eq("id", project.character_id)
+        .eq("user_id", project.user_id)
+        .maybeSingle()
     : { data: null, error: null };
   if (characterError) throw new Error(`Could not load the character: ${characterError.message}`);
-  const safeCharacter = character && character.channel_id && character.channel_id !== project.channel_id
-    ? null
-    : character;
+  const safeCharacter =
+    character && character.channel_id && character.channel_id !== project.channel_id
+      ? null
+      : character;
   const { data: strategy, error: strategyError } = project.channel_id
     ? await supabase
         .from("channel_strategy_profiles")
@@ -61,7 +69,14 @@ export async function loadContext(
         .limit(1)
         .maybeSingle()
     : { data: null, error: null };
-  if (strategyError) throw new Error(`Could not load the channel strategy profile: ${strategyError.message}`);
+  if (
+    strategyError &&
+    !/Could not find the table|Could not find the relation|PGRST205|schema cache/i.test(
+      strategyError.message ?? "",
+    )
+  ) {
+    throw new Error(`Could not load the channel strategy profile: ${strategyError.message}`);
+  }
   return {
     project,
     channel,
@@ -102,7 +117,10 @@ export function formatRepairInstructions(value: unknown): string {
 
 export function brand(ctx: Ctx) {
   const d = ctx.dna;
-  const strategy = ctx.strategy;
+  const strategy =
+    ctx.strategy && typeof ctx.strategy === "object"
+      ? ctx.strategy
+      : ({} as Record<string, unknown>);
   const pillars = formatDnaList(strategy.contentPillars ?? d.content_pillars);
   const tones = formatDnaList(strategy.tone ?? d.tone);
   const hooks = formatDnaList(Array.isArray(d.hook_formulas) ? d.hook_formulas.slice(0, 4) : []);
@@ -130,7 +148,9 @@ export function brand(ctx: Ctx) {
     banned ? `Never include: ${banned}.` : "",
     "Write completely original material. Never copy another creator's script, title, thumbnail or wording. Never invent statistics or pretend something is scientifically proven. No clichés, no filler, no keyword stuffing.",
     "Aim for advertiser-conscious, broadly accessible content: avoid gratuitous graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, and profanity. Treat sensitive subjects with factual care and a useful, non-graphic context. Do not promise monetization or make misleading packaging. Give viewers a clear, satisfying takeaway and original value rather than repetitive or mass-produced filler.",
-    ctx.project.instructions ? `Extra instructions from the creator: ${ctx.project.instructions}` : "",
+    ctx.project.instructions
+      ? `Extra instructions from the creator: ${ctx.project.instructions}`
+      : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -149,7 +169,9 @@ export function visualBrand(ctx: Ctx) {
   return [
     brand(ctx),
     `Visual DNA: ${resolvedVisualStyle}.`,
-    preset ? `Style preset (${preset.name}): ${preset.promptGuide}. Avoid: ${preset.negativePromptAdditions}.` : "",
+    preset
+      ? `Style preset (${preset.name}): ${preset.promptGuide}. Avoid: ${preset.negativePromptAdditions}.`
+      : "",
     c
       ? `Recurring character ${c.name} must stay visually identical in every scene. Canonical look: ${c.canonical_prompt}`
       : "",
@@ -343,7 +365,9 @@ Do this: understand the topic, name the exact audience and the single sharpest p
         },
       },
       effort: "medium",
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     if (out.outline.length < 1) throw new Error("The AI returned an empty outline.");
   }
@@ -352,7 +376,12 @@ Do this: understand the topic, name the exact audience and the single sharpest p
   out.sources = [];
   // Save the sanitized result before inserting dependent rows. If the worker dies, the next
   // attempt reuses this result rather than paying for the same AI call again.
-  await patchPipeline(context.supabase, data.projectId, { foundation_payload: out }, context.lockToken);
+  await patchPipeline(
+    context.supabase,
+    data.projectId,
+    { foundation_payload: out },
+    context.lockToken,
+  );
 
   const { data: priorResearch, error: researchReadError } = await context.supabase
     .from("research")
@@ -375,7 +404,8 @@ Do this: understand the topic, name the exact audience and the single sharpest p
   const researchWrite = priorResearch
     ? await context.supabase.from("research").update(researchPayload).eq("id", priorResearch.id)
     : await context.supabase.from("research").insert(researchPayload);
-  if (researchWrite.error) throw new Error(`Could not save research: ${researchWrite.error.message}`);
+  if (researchWrite.error)
+    throw new Error(`Could not save research: ${researchWrite.error.message}`);
 
   const { data: existingScript, error: scriptReadError } = await context.supabase
     .from("scripts")
@@ -405,7 +435,8 @@ Do this: understand the topic, name the exact audience and the single sharpest p
       })
       .select("id")
       .single();
-    if (error || !script) throw new Error(`Could not create the script outline${error ? `: ${error.message}` : "."}`);
+    if (error || !script)
+      throw new Error(`Could not create the script outline${error ? `: ${error.message}` : "."}`);
     scriptId = script.id;
   }
 
@@ -416,13 +447,16 @@ Do this: understand the topic, name the exact audience and the single sharpest p
   if (titleError) throw new Error(`Could not save the working title: ${titleError.message}`);
 
   await markStage(context.supabase, ctx.project, "foundation", "done", context.lockToken);
-  if (usedProvider) await logUsage(context.supabase, context.userId, ctx.project.id, "foundation", usedProvider);
+  if (usedProvider)
+    await logUsage(context.supabase, context.userId, ctx.project.id, "foundation", usedProvider);
   return { scriptId, sections: out.outline.length, outline: out.outline };
 }
 export const runFoundation = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runFoundationCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runFoundationCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 async function loadApprovedResearchClaims(
   context: CoreCtx,
@@ -442,7 +476,9 @@ async function loadApprovedResearchClaims(
     throw new Error("Approve a source-backed research package before generating script sections.");
   }
   if (researchPackage.niche_pack_id !== expectedNichePackId) {
-    throw new Error("The project niche changed. Collect and approve research for the selected niche.");
+    throw new Error(
+      "The project niche changed. Collect and approve research for the selected niche.",
+    );
   }
   const pack = getNichePack(researchPackage.niche_pack_id);
   const sourceIds = researchPackage.source_ids ?? [];
@@ -496,11 +532,11 @@ async function loadApprovedResearchClaims(
       ? savedResearchSettings["freshnessWindowDays"]
       : pack.freshnessWindowDays;
   if (
-    approvedSources.some((source) =>
-      isResearchStale(source.retrieved_at, { freshnessWindowDays }),
-    )
+    approvedSources.some((source) => isResearchStale(source.retrieved_at, { freshnessWindowDays }))
   ) {
-    throw new Error("Research sources are stale for this niche. Refresh and re-approve the research package.");
+    throw new Error(
+      "Research sources are stale for this niche. Refresh and re-approve the research package.",
+    );
   }
 
   const sourcesById = new Map(approvedSources.map((source) => [source.id, source]));
@@ -511,12 +547,15 @@ async function loadApprovedResearchClaims(
     evidenceByClaimId.set(evidence.claim_id, current);
   }
   const groundedClaims = approvedClaims.map((claim) => {
-    const evidence = evidenceByClaimId.get(claim.id)?.filter(
-      (item) =>
-        item.support_position === "supports" &&
-        item.source_id &&
-        sourcesById.has(item.source_id),
-    ) ?? [];
+    const evidence =
+      evidenceByClaimId
+        .get(claim.id)
+        ?.filter(
+          (item) =>
+            item.support_position === "supports" &&
+            item.source_id &&
+            sourcesById.has(item.source_id),
+        ) ?? [];
     if (!evidence.length) {
       throw new Error("Every approved claim must have accepted supporting evidence and a source.");
     }
@@ -598,12 +637,19 @@ Write section ${data.index + 1} of ${outline.length}: "${section.heading}" (purp
         required: ["text"],
         properties: { text: { type: "string" } },
       },
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     sectionText = out.text.trim();
     if (!sectionText) throw new Error("The AI returned an empty script section.");
     sectionParts[String(data.index)] = sectionText;
-    await patchPipeline(context.supabase, data.projectId, { script_section_parts: sectionParts }, context.lockToken);
+    await patchPipeline(
+      context.supabase,
+      data.projectId,
+      { script_section_parts: sectionParts },
+      context.lockToken,
+    );
   }
 
   // Rebuild the whole script from the saved section map. This makes a retry after a
@@ -620,12 +666,20 @@ Write section ${data.index + 1} of ${outline.length}: "${section.heading}" (purp
   if (bodyError) throw new Error(`Could not save the script section: ${bodyError.message}`);
 
   let contiguousSections = 0;
-  while (contiguousSections < outline.length && sectionParts[String(contiguousSections)]) contiguousSections++;
+  while (contiguousSections < outline.length && sectionParts[String(contiguousSections)])
+    contiguousSections++;
   const done = contiguousSections >= outline.length;
   const patch: Record<string, unknown> = { script_sections: contiguousSections };
   if (done) patch["script"] = "done";
   await patchPipeline(context.supabase, data.projectId, patch, context.lockToken);
-  if (usedProvider) await logUsage(context.supabase, context.userId, data.projectId, "script_section", usedProvider);
+  if (usedProvider)
+    await logUsage(
+      context.supabase,
+      context.userId,
+      data.projectId,
+      "script_section",
+      usedProvider,
+    );
 
   return { index: data.index, total: outline.length, done, words: wordCount };
 }
@@ -634,7 +688,9 @@ export const runScriptSection = createServerFn({ method: "POST" })
     ProjectInput.extend({ index: z.number().int().min(0).max(20) }).parse(d),
   )
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runScriptSectionCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runScriptSectionCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* --------------------------- STEP 3: fact check -------------------------- */
 
@@ -653,7 +709,8 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
   type ClaimCheck = { claim: string; status: string; note: string; source: string };
   const normalizeClaim = (claim: ClaimCheck): ClaimCheck => {
     const previouslyVerified = claim.status === "VERIFIED";
-    const source = claim.source?.trim() && script.body.includes(claim.source.trim()) ? claim.source.trim() : "";
+    const source =
+      claim.source?.trim() && script.body.includes(claim.source.trim()) ? claim.source.trim() : "";
     const needsSourceNote = previouslyVerified || (Boolean(claim.source?.trim()) && !source);
     const note = needsSourceNote
       ? `${claim.note?.trim() ? `${claim.note.trim()} ` : ""}This pipeline did not independently retrieve or validate a source; verify this claim manually before publishing.`
@@ -702,7 +759,9 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
           },
         },
       },
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     claims = out.claims.map(normalizeClaim);
     await saveCheckpoint(context, data.projectId, "fact_check", "latest", {
@@ -721,7 +780,8 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
     .from("fact_checks")
     .delete()
     .eq("project_id", data.projectId);
-  if (deleteError) throw new Error(`Could not replace the previous fact-check report: ${deleteError.message}`);
+  if (deleteError)
+    throw new Error(`Could not replace the previous fact-check report: ${deleteError.message}`);
   if (claims.length) {
     const { error } = await context.supabase.from("fact_checks").insert(
       claims.map((claim) => ({
@@ -740,7 +800,9 @@ export async function runFactCheckCore({ context, data }: { context: CoreCtx; da
 export const runFactCheck = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runFactCheckCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runFactCheckCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ---------------------- STEP 4: storyboard (batched) --------------------- */
 
@@ -771,7 +833,9 @@ export async function getStoryboardPlanCore({ context, data }: { context: CoreCt
 export const getStoryboardPlan = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => getStoryboardPlanCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    getStoryboardPlanCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 export async function runStoryboardChunkCore({ context, data }: { context: CoreCtx; data: any }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
@@ -795,11 +859,16 @@ export async function runStoryboardChunkCore({ context, data }: { context: CoreC
     .select("pipeline")
     .eq("id", data.projectId)
     .maybeSingle();
-  if (pipelineReadError || !pipelineRow) throw new Error("Could not load the storyboard checkpoint.");
+  if (pipelineReadError || !pipelineRow)
+    throw new Error("Could not load the storyboard checkpoint.");
   const pipeline = (pipelineRow.pipeline ?? {}) as Record<string, unknown>;
   if (data.chunk === 0 && !pipeline["storyboard_started"]) {
-    const { error: deleteError } = await context.supabase.from("scenes").delete().eq("project_id", data.projectId);
-    if (deleteError) throw new Error(`Could not clear the previous storyboard: ${deleteError.message}`);
+    const { error: deleteError } = await context.supabase
+      .from("scenes")
+      .delete()
+      .eq("project_id", data.projectId);
+    if (deleteError)
+      throw new Error(`Could not clear the previous storyboard: ${deleteError.message}`);
     await patchPipeline(
       context.supabase,
       data.projectId,
@@ -829,63 +898,70 @@ export async function runStoryboardChunkCore({ context, data }: { context: CoreC
     image_prompt: string;
   };
   let usedProvider: { name: string; model: string } | undefined;
-  const cached = await loadCheckpoint(context.supabase, data.projectId, "storyboard", String(data.chunk));
+  const cached = await loadCheckpoint(
+    context.supabase,
+    data.projectId,
+    "storyboard",
+    String(data.chunk),
+  );
   let sceneDrafts = cached?.scenes as SceneDraft[] | undefined;
   if (!Array.isArray(sceneDrafts)) {
     const out = await callJson<{ scenes: SceneDraft[] }>({
       userId: context.userId,
       supabase: context.supabase,
       instructions: `${visualBrand(ctx)} You are a visual director. For every moment you ask: what should the viewer SEE while hearing exactly this narration? Never illustrate a paragraph generically. Start a new scene whenever the idea, emotion, action, environment, metaphor or narrative beat changes. Vary camera angles and emotions constantly — never repeat the same framing twice in a row and never make every scene happy.${formatRepairInstructions(data.repairInstructions)}`,
-    input: `Video: "${ctx.project.title}". Split this part of the narration into scenes. Keep the narration words EXACTLY as written, just divided across scenes in order (every word must appear once, in order, across the scenes). Aim for one scene per 4-8 spoken seconds.
+      input: `Video: "${ctx.project.title}". Split this part of the narration into scenes. Keep the narration words EXACTLY as written, just divided across scenes in order (every word must appear once, in order, across the scenes). Aim for one scene per 4-8 spoken seconds.
 For each scene give: narration slice, visual goal, character action, emotion, environment, camera angle (pick from wide, medium, close-up, extreme close-up, full body, side profile, three-quarter, over-the-shoulder, top-down, low angle, high angle, environmental, silhouette), composition (centered, rule of thirds, negative space...), lighting, visual metaphor (or empty string when the scene is literal), props, and a detailed image prompt.
 The image prompt must fully describe the finished frame: the character's canonical look, pose, facial expression, body language, environment, props, action, metaphor, camera angle, composition, lighting, mood, background and spatial relationships, in the channel's visual style, 16:9. Never write a vague prompt like "JAY studying". Invent fresh original metaphors instead of reusing tired ones.
 ${formatRepairInstructions(data.repairInstructions)}
 
 NARRATION PART ${data.chunk + 1} OF ${chunks.length}:
 ${part}`,
-    schemaName: "storyboard",
-    schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["scenes"],
-      properties: {
-        scenes: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: [
-              "narration",
-              "visual_goal",
-              "character_action",
-              "emotion",
-              "environment",
-              "camera",
-              "composition",
-              "lighting",
-              "metaphor",
-              "props",
-              "image_prompt",
-            ],
-            properties: {
-              narration: { type: "string" },
-              visual_goal: { type: "string" },
-              character_action: { type: "string" },
-              emotion: { type: "string" },
-              environment: { type: "string" },
-              camera: { type: "string" },
-              composition: { type: "string" },
-              lighting: { type: "string" },
-              metaphor: { type: "string" },
-              props: { type: "string" },
-              image_prompt: { type: "string" },
+      schemaName: "storyboard",
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["scenes"],
+        properties: {
+          scenes: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: [
+                "narration",
+                "visual_goal",
+                "character_action",
+                "emotion",
+                "environment",
+                "camera",
+                "composition",
+                "lighting",
+                "metaphor",
+                "props",
+                "image_prompt",
+              ],
+              properties: {
+                narration: { type: "string" },
+                visual_goal: { type: "string" },
+                character_action: { type: "string" },
+                emotion: { type: "string" },
+                environment: { type: "string" },
+                camera: { type: "string" },
+                composition: { type: "string" },
+                lighting: { type: "string" },
+                metaphor: { type: "string" },
+                props: { type: "string" },
+                image_prompt: { type: "string" },
+              },
             },
           },
         },
       },
-    },
       effort: "medium",
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     sceneDrafts = out.scenes;
     await saveCheckpoint(context, data.projectId, "storyboard", String(data.chunk), {
@@ -969,7 +1045,9 @@ export const runStoryboardChunk = createServerFn({ method: "POST" })
     ProjectInput.extend({ chunk: z.number().int().min(0).max(60) }).parse(d),
   )
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runStoryboardChunkCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runStoryboardChunkCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* --------------------------- STEP 5: metadata ---------------------------- */
 
@@ -997,7 +1075,9 @@ export async function runMetadataCore({ context, data }: { context: CoreCtx; dat
       .order("scene_number"),
   ]);
   if (scriptResult.error || researchResult.error || scenesResult.error) {
-    throw new Error("Could not load all inputs required for YouTube metadata. Check database access and retry.");
+    throw new Error(
+      "Could not load all inputs required for YouTube metadata. Check database access and retry.",
+    );
   }
   const script = scriptResult.data;
   const research = researchResult.data;
@@ -1027,11 +1107,11 @@ export async function runMetadataCore({ context, data }: { context: CoreCtx; dat
       userId: context.userId,
       supabase: context.supabase,
       instructions: `${brand(ctx)} You write YouTube packaging that is accurate to the actual script. Titles are curiosity-driven but never misleading. Description style: ${
-      ctx.dna.description_style ?? "natural and accurate"
-    }. Title style: ${ctx.dna.title_style ?? "clear and honest"}.`,
-    input: `Topic: "${ctx.project.topic}". Angle: ${research?.angle ?? ""}. Audience: ${
-      research?.audience ?? ctx.dna.target_audience ?? ""
-    }.
+        ctx.dna.description_style ?? "natural and accurate"
+      }. Title style: ${ctx.dna.title_style ?? "clear and honest"}.`,
+      input: `Topic: "${ctx.project.topic}". Angle: ${research?.angle ?? ""}. Audience: ${
+        research?.audience ?? ctx.dna.target_audience ?? ""
+      }.
 Script:
 ${(script?.body ?? "").slice(0, 16000)}
 
@@ -1039,37 +1119,46 @@ Scene timeline (start time + narration opening):
 ${timeline || "none"}
 
 Produce: 8 truthful title options across different angles each labelled with its angle; a full YouTube description that accurately reflects the script with natural keywords and a genuine call to action; 20 relevant search tags; 3-6 relevant hashtags each starting with #; chapters built only from real turning points in the timeline (use MM:SS, start at 00:00, no filler chapters, skip chapters entirely if the video has no meaningful sections); and a human pinned comment that asks one useful question. Never use sensational, explicit, hateful, dangerous, or misleading wording to attract clicks.${formatRepairInstructions(data.repairInstructions)}`,
-    schemaName: "youtube_metadata",
-    schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["title_options", "description", "tags", "hashtags", "chapters", "pinned_comment"],
-      properties: {
-        title_options: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["title", "angle"],
-            properties: { title: { type: "string" }, angle: { type: "string" } },
+      schemaName: "youtube_metadata",
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "title_options",
+          "description",
+          "tags",
+          "hashtags",
+          "chapters",
+          "pinned_comment",
+        ],
+        properties: {
+          title_options: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["title", "angle"],
+              properties: { title: { type: "string" }, angle: { type: "string" } },
+            },
           },
-        },
-        description: { type: "string" },
-        tags: strArray,
-        hashtags: strArray,
-        chapters: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["time", "label"],
-            properties: { time: { type: "string" }, label: { type: "string" } },
+          description: { type: "string" },
+          tags: strArray,
+          hashtags: strArray,
+          chapters: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["time", "label"],
+              properties: { time: { type: "string" }, label: { type: "string" } },
+            },
           },
+          pinned_comment: { type: "string" },
         },
-        pinned_comment: { type: "string" },
       },
-    },
-    onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     await saveCheckpoint(context, data.projectId, "metadata", "latest", {
       output: out,
@@ -1100,7 +1189,9 @@ Produce: 8 truthful title options across different angles each labelled with its
 export const runMetadata = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.extend({ force: z.boolean().optional() }).parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runMetadataCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runMetadataCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ----------------------- STEP 6: short-form spin-offs -------------------- */
 
@@ -1147,7 +1238,8 @@ export async function runShortsCore({ context, data }: { context: CoreCtx; data:
     throw new Error("Could not load the long-form script required to create short videos.");
   }
   const script = scriptResult.data?.body;
-  if (!script?.trim()) throw new Error("Write the long-form script before generating short-form videos.");
+  if (!script?.trim())
+    throw new Error("Write the long-form script before generating short-form videos.");
   const shortCount = getConfiguredShortCount(ctx.strategy.shortsPerMission);
 
   const cached = data.force
@@ -1195,7 +1287,17 @@ Requirements for each short:
             items: {
               type: "object",
               additionalProperties: false,
-              required: ["title", "angle", "hook", "script", "call_to_action", "duration_seconds", "description", "hashtags", "scenes"],
+              required: [
+                "title",
+                "angle",
+                "hook",
+                "script",
+                "call_to_action",
+                "duration_seconds",
+                "description",
+                "hashtags",
+                "scenes",
+              ],
               properties: {
                 title: { type: "string", minLength: 3, maxLength: 100 },
                 angle: { type: "string", minLength: 3 },
@@ -1206,10 +1308,20 @@ Requirements for each short:
                 description: { type: "string" },
                 hashtags: { type: "array", minItems: 3, maxItems: 8, items: { type: "string" } },
                 scenes: {
-                  type: "array", minItems: 4, maxItems: 7,
+                  type: "array",
+                  minItems: 4,
+                  maxItems: 7,
                   items: {
-                    type: "object", additionalProperties: false,
-                    required: ["scene_number", "duration_seconds", "narration", "image_prompt", "negative_prompt", "camera_motion"],
+                    type: "object",
+                    additionalProperties: false,
+                    required: [
+                      "scene_number",
+                      "duration_seconds",
+                      "narration",
+                      "image_prompt",
+                      "negative_prompt",
+                      "camera_motion",
+                    ],
                     properties: {
                       scene_number: { type: "integer" },
                       duration_seconds: { type: "integer" },
@@ -1226,7 +1338,9 @@ Requirements for each short:
         },
       },
       effort: "medium",
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
 
     // Deterministic post-validation catches malformed short packages before saving.
@@ -1242,8 +1356,16 @@ Requirements for each short:
         scene.scene_number = sceneIndex + 1;
         scene.duration_seconds = Math.max(2, Math.min(15, Math.round(scene.duration_seconds || 5)));
       });
-      short.duration_seconds = Math.max(20, Math.min(60, short.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0)));
-      short.hashtags = short.hashtags.map((tag) => tag.startsWith("#") ? tag : `#${tag.replace(/^#+/, "")}`).slice(0, 8);
+      short.duration_seconds = Math.max(
+        20,
+        Math.min(
+          60,
+          short.scenes.reduce((sum, scene) => sum + scene.duration_seconds, 0),
+        ),
+      );
+      short.hashtags = short.hashtags
+        .map((tag) => (tag.startsWith("#") ? tag : `#${tag.replace(/^#+/, "")}`))
+        .slice(0, 8);
     });
     await saveCheckpoint(context, data.projectId, "shorts", "latest", {
       output,
@@ -1292,10 +1414,12 @@ export async function buildCaptionsCore({ context, data }: { context: CoreCtx; d
     })
     .join("\n");
 
-  const { error: captionError } = await context.supabase.from("captions").upsert(
-    { project_id: data.projectId, srt, updated_at: new Date().toISOString() },
-    { onConflict: "project_id" },
-  );
+  const { error: captionError } = await context.supabase
+    .from("captions")
+    .upsert(
+      { project_id: data.projectId, srt, updated_at: new Date().toISOString() },
+      { onConflict: "project_id" },
+    );
   if (captionError) throw new Error(`Could not save captions: ${captionError.message}`);
 
   const ctx = await loadContext(context.supabase as any, data.projectId);
@@ -1305,40 +1429,44 @@ export async function buildCaptionsCore({ context, data }: { context: CoreCtx; d
 export const buildCaptions = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => buildCaptionsCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    buildCaptionsCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ------------------------- STEP 7: quality control ----------------------- */
 
 export async function runQualityControlCore({ context, data }: { context: CoreCtx; data: any }) {
   const ctx = await loadContext(context.supabase as any, data.projectId);
-  const [
-    scriptResult,
-    scenesResult,
-    metadataResult,
-    factsResult,
-    captionsResult,
-    thumbnailResult,
-  ] = await Promise.all([
-    context.supabase
-      .from("scripts")
-      .select("body")
-      .eq("project_id", data.projectId)
-      .order("version", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    context.supabase.from("scenes").select("*").eq("project_id", data.projectId).order("scene_number"),
-    context.supabase.from("metadata").select("*").eq("project_id", data.projectId).maybeSingle(),
-    context.supabase.from("fact_checks").select("*").eq("project_id", data.projectId),
-    context.supabase.from("captions").select("id,srt").eq("project_id", data.projectId).maybeSingle(),
-    context.supabase
-      .from("thumbnails")
-      .select("concept,curiosity_angle,emotional_angle,prompt,suggested_text")
-      .eq("project_id", data.projectId)
-      .eq("status", "COMPLETED")
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ]);
+  const [scriptResult, scenesResult, metadataResult, factsResult, captionsResult, thumbnailResult] =
+    await Promise.all([
+      context.supabase
+        .from("scripts")
+        .select("body")
+        .eq("project_id", data.projectId)
+        .order("version", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      context.supabase
+        .from("scenes")
+        .select("*")
+        .eq("project_id", data.projectId)
+        .order("scene_number"),
+      context.supabase.from("metadata").select("*").eq("project_id", data.projectId).maybeSingle(),
+      context.supabase.from("fact_checks").select("*").eq("project_id", data.projectId),
+      context.supabase
+        .from("captions")
+        .select("id,srt")
+        .eq("project_id", data.projectId)
+        .maybeSingle(),
+      context.supabase
+        .from("thumbnails")
+        .select("concept,curiosity_angle,emotional_angle,prompt,suggested_text")
+        .eq("project_id", data.projectId)
+        .eq("status", "COMPLETED")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
   if (
     scriptResult.error ||
     scenesResult.error ||
@@ -1347,7 +1475,9 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
     captionsResult.error ||
     thumbnailResult.error
   ) {
-    throw new Error("Could not load all inputs required for quality control. Check database access and retry.");
+    throw new Error(
+      "Could not load all inputs required for quality control. Check database access and retry.",
+    );
   }
   const script = scriptResult.data;
   const scenes = scenesResult.data;
@@ -1358,10 +1488,16 @@ export async function runQualityControlCore({ context, data }: { context: CoreCt
 
   const sample = (scenes ?? [])
     .slice(0, 40)
-    .map((scene) => `#${scene.scene_number} [${scene.emotion} | ${scene.camera}] ${scene.image_prompt?.slice(0, 160)}`)
+    .map(
+      (scene) =>
+        `#${scene.scene_number} [${scene.emotion} | ${scene.camera}] ${scene.image_prompt?.slice(0, 160)}`,
+    )
     .join("\n");
   type Finding = { area: string; verdict: "PASS" | "WARN" | "FAIL"; note: string };
-  type QCOutput = { status: "READY_TO_RENDER" | "READY_FOR_CAPCUT" | "NEEDS_ATTENTION"; findings: Finding[] };
+  type QCOutput = {
+    status: "READY_TO_RENDER" | "READY_FOR_CAPCUT" | "NEEDS_ATTENTION";
+    findings: Finding[];
+  };
 
   let usedProvider: { name: string; model: string } | undefined;
   const cached = data.force
@@ -1398,7 +1534,10 @@ ${(script?.body ?? "").slice(0, 6000)}`,
         additionalProperties: false,
         required: ["status", "findings"],
         properties: {
-          status: { type: "string", enum: ["READY_TO_RENDER", "READY_FOR_CAPCUT", "NEEDS_ATTENTION"] },
+          status: {
+            type: "string",
+            enum: ["READY_TO_RENDER", "READY_FOR_CAPCUT", "NEEDS_ATTENTION"],
+          },
           findings: {
             type: "array",
             items: {
@@ -1415,13 +1554,21 @@ ${(script?.body ?? "").slice(0, 6000)}`,
         },
       },
       effort: "medium",
-      onProvider: (provider) => { usedProvider = provider; },
+      onProvider: (provider) => {
+        usedProvider = provider;
+      },
     });
     await saveCheckpoint(context, data.projectId, "quality_control", "latest", {
       output: out,
       provider: usedProvider ?? null,
     });
-    await logUsage(context.supabase, context.userId, data.projectId, "quality_control", usedProvider);
+    await logUsage(
+      context.supabase,
+      context.userId,
+      data.projectId,
+      "quality_control",
+      usedProvider,
+    );
   }
 
   // Deterministic checks override optimistic model judgement. These run without extra API calls.
@@ -1455,8 +1602,16 @@ ${(script?.body ?? "").slice(0, 6000)}`,
     );
   } else {
     shortPackages.forEach((short, index) => {
-      if (!short?.script?.trim() || !Array.isArray(short.scenes) || short.scenes.length < 4 || !short.title?.trim()) {
-        addFailure("Short-form production", `Short ${index + 1} is missing a script, title, or at least four scene prompts.`);
+      if (
+        !short?.script?.trim() ||
+        !Array.isArray(short.scenes) ||
+        short.scenes.length < 4 ||
+        !short.title?.trim()
+      ) {
+        addFailure(
+          "Short-form production",
+          `Short ${index + 1} is missing a script, title, or at least four scene prompts.`,
+        );
       }
     });
   }
@@ -1487,7 +1642,9 @@ ${(script?.body ?? "").slice(0, 6000)}`,
     }
   }
 
-  const seriousClaims = (facts ?? []).filter((fact) => ["UNSUPPORTED", "SOURCE_NEEDED"].includes(fact.status));
+  const seriousClaims = (facts ?? []).filter((fact) =>
+    ["UNSUPPORTED", "SOURCE_NEEDED"].includes(fact.status),
+  );
   if (seriousClaims.length) {
     addFailure(
       "Fact-check blockers",
@@ -1513,7 +1670,8 @@ ${(script?.body ?? "").slice(0, 6000)}`,
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (qcReadError) throw new Error(`Could not load the previous quality report: ${qcReadError.message}`);
+  if (qcReadError)
+    throw new Error(`Could not load the previous quality report: ${qcReadError.message}`);
 
   const qcWrite = latestQC
     ? await context.supabase
@@ -1538,7 +1696,9 @@ ${(script?.body ?? "").slice(0, 6000)}`,
       findings: result.findings,
     });
   if (policyReviewError) {
-    throw new Error(`Could not save the content policy review history: ${policyReviewError.message}`);
+    throw new Error(
+      `Could not save the content policy review history: ${policyReviewError.message}`,
+    );
   }
 
   await markStage(context.supabase, ctx.project, "qc", result.status, context.lockToken);
@@ -1554,13 +1714,16 @@ ${(script?.body ?? "").slice(0, 6000)}`,
     .eq("id", data.projectId);
   if (context.lockToken) projectUpdate = projectUpdate.eq("bg_lock_token", context.lockToken);
   const { error: projectUpdateError } = await projectUpdate;
-  if (projectUpdateError) throw new Error(`Could not update project quality status: ${projectUpdateError.message}`);
+  if (projectUpdateError)
+    throw new Error(`Could not update project quality status: ${projectUpdateError.message}`);
   return result;
 }
 export const runQualityControl = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.extend({ force: z.boolean().optional() }).parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => runQualityControlCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    runQualityControlCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ------------------------- RESUME: what is left ------------------------- */
 export async function getResumeStateCore({ context, data }: { context: CoreCtx; data: any }) {
@@ -1584,7 +1747,11 @@ export async function getResumeStateCore({ context, data }: { context: CoreCtx; 
   const parts = pipeline["script_section_parts"];
   let sectionsDone = 0;
   if (parts && typeof parts === "object" && !Array.isArray(parts)) {
-    while (sectionsDone < total && typeof parts[String(sectionsDone)] === "string" && parts[String(sectionsDone)].trim()) {
+    while (
+      sectionsDone < total &&
+      typeof parts[String(sectionsDone)] === "string" &&
+      parts[String(sectionsDone)].trim()
+    ) {
       sectionsDone++;
     }
   } else {
@@ -1598,7 +1765,9 @@ export async function getResumeStateCore({ context, data }: { context: CoreCtx; 
 export const getResumeState = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => getResumeStateCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    getResumeStateCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ---------------------- TITLE IDEAS (before a project) ------------------- */
 export async function suggestTitlesCore({ context, data }: { context: CoreCtx; data: any }) {
@@ -1609,7 +1778,13 @@ export async function suggestTitlesCore({ context, data }: { context: CoreCtx; d
     .maybeSingle();
   if (channelError) throw new Error(`Could not load the selected channel: ${channelError.message}`);
   if (!channel) throw new Error("Pick a channel first.");
-  const ctx = { project: { instructions: null }, channel, character: null, dna: (channel.dna ?? {}) as any };
+  const ctx = {
+    project: { instructions: null },
+    channel,
+    character: null,
+    dna: (channel.dna ?? {}) as any,
+    strategy: {},
+  };
   let usedProvider: { name: string; model: string } | undefined;
   const out = await callJson<{ ideas: { title: string; angle: string; hook: string }[] }>({
     userId: context.userId,
@@ -1631,15 +1806,23 @@ Each title must be honest (no misleading clickbait), curiosity-driven, specific,
             type: "object",
             additionalProperties: false,
             required: ["title", "angle", "hook"],
-            properties: { title: { type: "string" }, angle: { type: "string" }, hook: { type: "string" } },
+            properties: {
+              title: { type: "string" },
+              angle: { type: "string" },
+              hook: { type: "string" },
+            },
           },
         },
       },
     },
-    onProvider: (provider) => { usedProvider = provider; },
+    onProvider: (provider) => {
+      usedProvider = provider;
+    },
   });
   await logUsage(context.supabase, context.userId, null, "title_ideas", usedProvider);
-  const ideas = (out.ideas ?? []).filter((i) => i && typeof i.title === "string" && i.title.trim()).slice(0, 10);
+  const ideas = (out.ideas ?? [])
+    .filter((i) => i && typeof i.title === "string" && i.title.trim())
+    .slice(0, 10);
   if (!ideas.length) throw new Error("The AI didn't return any ideas. Try again.");
   return { ideas };
 }
@@ -1654,7 +1837,9 @@ export const suggestTitles = createServerFn({ method: "POST" })
       .parse(d),
   )
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => suggestTitlesCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    suggestTitlesCore({ context: context as unknown as CoreCtx, data }),
+  );
 
 /* ---------------------- AUTO-REPAIR & RECONCILIATION ------------------- */
 export async function autoRepairProjectCore({
@@ -1690,10 +1875,7 @@ export async function autoRepairProjectCore({
 
   const now = new Date();
   const lockedUntil = project.bg_locked_until ? new Date(project.bg_locked_until) : null;
-  if (
-    project.bg_status === "running" &&
-    (!lockedUntil || lockedUntil.getTime() > now.getTime())
-  ) {
+  if (project.bg_status === "running" && (!lockedUntil || lockedUntil.getTime() > now.getTime())) {
     return {
       success: false,
       fixedIssues: [],
@@ -1718,9 +1900,7 @@ export async function autoRepairProjectCore({
   if (previousQcError) {
     throw new Error(`Could not load the previous quality report: ${previousQcError.message}`);
   }
-  const previousFindings = (
-    Array.isArray(previousQc?.findings) ? previousQc.findings : []
-  ).filter(
+  const previousFindings = (Array.isArray(previousQc?.findings) ? previousQc.findings : []).filter(
     (finding): finding is { area: string; verdict: string; note: string } =>
       typeof finding === "object" &&
       finding !== null &&
@@ -1786,7 +1966,8 @@ export async function autoRepairProjectCore({
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (researchError) throw new Error(`Could not load research during repair: ${researchError.message}`);
+  if (researchError)
+    throw new Error(`Could not load research during repair: ${researchError.message}`);
 
   if (research && (!pipeline["foundation"] || pipeline["foundation"] !== "done")) {
     pipeline["foundation"] = "done";
@@ -1802,7 +1983,8 @@ export async function autoRepairProjectCore({
     .order("version", { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (scriptRowError) throw new Error(`Could not load the project script: ${scriptRowError.message}`);
+  if (scriptRowError)
+    throw new Error(`Could not load the project script: ${scriptRowError.message}`);
 
   const scriptParts = (pipeline["script_section_parts"] ?? {}) as Record<string, string>;
   const partKeys = Object.keys(scriptParts).sort((a, b) => Number(a) - Number(b));
@@ -1817,9 +1999,14 @@ export async function autoRepairProjectCore({
     if (scriptRow) {
       const { error: scriptWriteError } = await supabase
         .from("scripts")
-        .update({ body: assembledBody, word_count: wordCount, updated_at: new Date().toISOString() })
+        .update({
+          body: assembledBody,
+          word_count: wordCount,
+          updated_at: new Date().toISOString(),
+        })
         .eq("id", scriptRow.id);
-      if (scriptWriteError) throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
+      if (scriptWriteError)
+        throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
     } else {
       const { error: scriptWriteError } = await supabase.from("scripts").insert({
         project_id: projectId,
@@ -1827,12 +2014,15 @@ export async function autoRepairProjectCore({
         body: assembledBody,
         word_count: wordCount,
       });
-      if (scriptWriteError) throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
+      if (scriptWriteError)
+        throw new Error(`Could not restore the project script: ${scriptWriteError.message}`);
     }
     pipeline["script"] = "done";
     pipeline["script_sections"] = partKeys.length;
     repairedStages.push("script");
-    fixedIssues.push(`Reconstructed script body from ${partKeys.length} section drafts (${wordCount} words)`);
+    fixedIssues.push(
+      `Reconstructed script body from ${partKeys.length} section drafts (${wordCount} words)`,
+    );
   } else if (scriptRow?.body?.trim()) {
     if (!pipeline["script"] || pipeline["script"] !== "done") {
       pipeline["script"] = "done";
@@ -1845,7 +2035,8 @@ export async function autoRepairProjectCore({
         .from("scripts")
         .update({ word_count: realWords })
         .eq("id", scriptRow.id);
-      if (wordCountError) throw new Error(`Could not repair the script word count: ${wordCountError.message}`);
+      if (wordCountError)
+        throw new Error(`Could not repair the script word count: ${wordCountError.message}`);
       fixedIssues.push(`Recalculated script word count (${realWords} words)`);
     }
   }
@@ -1866,7 +2057,9 @@ export async function autoRepairProjectCore({
   // 6. Storyboard / Scenes check, renumbering & continuous timestamp repair
   const { data: scenes, error: scenesError } = await supabase
     .from("scenes")
-    .select("id,scene_number,narration,duration_seconds,start_seconds,end_seconds,camera,image_prompt")
+    .select(
+      "id,scene_number,narration,duration_seconds,start_seconds,end_seconds,camera,image_prompt",
+    )
     .eq("project_id", projectId)
     .order("scene_number");
   if (scenesError) throw new Error(`Could not load storyboard scenes: ${scenesError.message}`);
@@ -1908,7 +2101,9 @@ export async function autoRepairProjectCore({
           })
           .eq("id", scene.id);
         if (sceneUpdateError) {
-          throw new Error(`Could not repair storyboard scene ${expectedNumber}: ${sceneUpdateError.message}`);
+          throw new Error(
+            `Could not repair storyboard scene ${expectedNumber}: ${sceneUpdateError.message}`,
+          );
         }
       }
     }
@@ -1993,7 +2188,10 @@ export async function autoRepairProjectCore({
     .maybeSingle();
   if (metadataError) throw new Error(`Could not load YouTube metadata: ${metadataError.message}`);
 
-  if ((metadataRow?.selected_title?.trim() || metadataRow?.description?.trim()) && !pipeline["metadata"]) {
+  if (
+    (metadataRow?.selected_title?.trim() || metadataRow?.description?.trim()) &&
+    !pipeline["metadata"]
+  ) {
     pipeline["metadata"] = "done";
     repairedStages.push("metadata");
     fixedIssues.push("Synchronized YouTube metadata stage status");
@@ -2085,10 +2283,12 @@ export async function autoRepairProjectCore({
         supabase,
         instructions:
           "You are repairing an original YouTube narration script. Directly fix every listed script, audience-satisfaction, originality, and advertiser-consciousness issue. Remove unsupported externally verifiable claims instead of merely making them sound certain; this environment has no live source retrieval. Do not claim verification, add facts, invent statistics, add quotations, or fabricate citations. Keep advice and subjective opinions clearly framed as opinions. Avoid gratuitous graphic violence, explicit sexual material, hateful slurs, dangerous challenges, drug glorification, and profanity. Keep the content useful, coherent, original, and satisfying, with a clear payoff and no filler. Preserve the script's core purpose. Return only the revised complete narration text in the required JSON field.",
-        input: `Claims to remove or qualify:\n${unresolvedClaims
-          .slice(0, 15)
-          .map((fact) => `- ${fact.status}: ${fact.claim}`)
-          .join("\n") || "None"}\n\nScript-specific quality issues to address:\n${
+        input: `Claims to remove or qualify:\n${
+          unresolvedClaims
+            .slice(0, 15)
+            .map((fact) => `- ${fact.status}: ${fact.claim}`)
+            .join("\n") || "None"
+        }\n\nScript-specific quality issues to address:\n${
           scriptFindings
             .slice(0, 10)
             .map((finding) => `- ${finding.area}: ${finding.note}`)
@@ -2139,7 +2339,9 @@ export async function autoRepairProjectCore({
             .eq("user_id", context.userId)
             .maybeSingle();
           if (resetProjectError || !resetProject) {
-            throw new Error("The script was updated, but repaired production state could not be reloaded.");
+            throw new Error(
+              "The script was updated, but repaired production state could not be reloaded.",
+            );
           }
           pipeline = { ...((resetProject.pipeline ?? {}) as Record<string, any>) };
           for (const stage of [
@@ -2159,7 +2361,9 @@ export async function autoRepairProjectCore({
           pipeline["storyboard_next"] = 0;
           latestScriptForRepair = { ...latestScriptForRepair, body: revisedScript };
           repairedStages.push("fact_check", "storyboard", "metadata", "shorts", "captions");
-          fixedIssues.push("Applied a script revision targeting flagged issues and invalidated dependent outputs");
+          fixedIssues.push(
+            "Applied a script revision targeting flagged issues and invalidated dependent outputs",
+          );
           await logUsage(supabase, context.userId, projectId, "auto_repair_script", repairProvider);
         }
       }
@@ -2257,7 +2461,16 @@ export async function autoRepairProjectCore({
       !metadataRow?.selected_title?.trim() ||
       !metadataRow.description?.trim() ||
       repairedStages.includes("metadata") ||
-      needsRefresh("metadata", "title", "description", "tag", "hashtag", "chapter", "pinned", "packaging")
+      needsRefresh(
+        "metadata",
+        "title",
+        "description",
+        "tag",
+        "hashtag",
+        "chapter",
+        "pinned",
+        "packaging",
+      )
     ) {
       pipeline["metadata"] = undefined;
       pipeline["qc"] = undefined;
@@ -2523,4 +2736,6 @@ export async function autoRepairProjectCore({
 export const autoRepairProject = createServerFn({ method: "POST" })
   .inputValidator((d: unknown) => ProjectInput.parse(d))
   .middleware([requireSupabaseAuth])
-  .handler(({ context, data }) => autoRepairProjectCore({ context: context as unknown as CoreCtx, data }));
+  .handler(({ context, data }) =>
+    autoRepairProjectCore({ context: context as unknown as CoreCtx, data }),
+  );
