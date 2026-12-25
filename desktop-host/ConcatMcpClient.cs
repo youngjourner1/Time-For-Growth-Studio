@@ -52,7 +52,7 @@ internal sealed class ConcatMcpClient : IAsyncDisposable
                     ["capabilities"] = new JsonObject(),
                     ["clientInfo"] = new JsonObject
                     {
-                        ["name"] = "Time For Growth Hub",
+                        ["name"] = "Time-For-Growth-Studio",
                         ["version"] = "1.0",
                     },
                 },

@@ -8,7 +8,7 @@ import { RenderVideoTab } from "@/components/RenderVideoTab";
 export const Route = createFileRoute("/_authenticated/render")({
   head: () => ({
     meta: [
-      { title: "Render & Edit — Time For Growth Studio" },
+      { title: "Render & Edit — Time-For-Growth-Studio" },
       {
         name: "description",
         content: "Choose an existing production, then render or edit it.",

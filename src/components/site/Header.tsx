@@ -11,7 +11,7 @@ export function Header() {
             T4G
           </span>
           <span className="font-display text-base leading-none tracking-tight sm:text-lg">
-            TIME FOR GROWTH
+            TIME-FOR-GROWTH-STUDIO
           </span>
         </Link>
         <div className="flex items-center gap-2">

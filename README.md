@@ -1,6 +1,6 @@
-# Time For Growth Hub
+# Time-For-Growth-Studio
 
-Time For Growth Hub is a React/TanStack application with a Supabase-backed AI video-production workflow. It keeps the existing project/channel UI and builds scripts, fact-check triage, scene storyboards, image prompts, captions, YouTube metadata, quality reports, and export archives.
+Time-For-Growth-Studio is a React/TanStack application with a Supabase-backed AI video-production workflow. It keeps the existing project/channel UI and builds scripts, fact-check triage, scene storyboards, image prompts, captions, YouTube metadata, quality reports, and export archives.
 
 ## Requirements
 

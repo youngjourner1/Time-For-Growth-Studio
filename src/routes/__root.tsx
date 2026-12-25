@@ -81,13 +81,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Time For Growth — Discipline + Mindset = Success" },
+      { title: "Time-For-Growth-Studio — Discipline + Mindset = Success" },
       {
         name: "description",
         content: "Routines, study systems and mindset lessons for students who want discipline.",
       },
-      { name: "author", content: "Time For Growth" },
       { property: "og:type", content: "website" },
+      { name: "author", content: "Time-For-Growth-Studio" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
     links: [

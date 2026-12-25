@@ -44,7 +44,7 @@ import { ThumbnailOverlayEditor } from "@/components/ThumbnailOverlayEditor";
 export const Route = createFileRoute("/_authenticated/projects/$id")({
   head: () => ({
     meta: [
-      { title: "Project workspace — Time For Growth Studio" },
+      { title: "Project workspace — Time-For-Growth-Studio" },
       {
         name: "description",
         content: "Script, storyboard, YouTube pack, video render and export for this video.",
@@ -193,7 +193,7 @@ NEGATIVE: ${scene.negative_prompt ?? ""}
   const entries: ZipEntry[] = [
     {
       path: "README.txt",
-      content: `TIME FOR GROWTH STUDIO ASSET PACK
+      content: `TIME-FOR-GROWTH-STUDIO ASSET PACK
 
 Project: ${project.title ?? "Untitled"}
 Topic: ${project.topic ?? ""}

@@ -9,7 +9,7 @@ import { ContinueButton } from "@/components/ContinueButton";
 export const Route = createFileRoute("/_authenticated/studio")({
   head: () => ({
     meta: [
-      { title: "Dashboard — Time For Growth Studio" },
+      { title: "Dashboard — Time-For-Growth-Studio" },
       {
         name: "description",
         content: "Every project, its pipeline progress and what still needs your attention.",

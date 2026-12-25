@@ -54,7 +54,7 @@ import { ChannelStrategyPanel } from "@/components/ChannelStrategyPanel";
 export const Route = createFileRoute("/_authenticated/channels")({
   head: () => ({
     meta: [
-      { title: "Channels & DNA — Time For Growth Studio" },
+      { title: "Channels & DNA — Time-For-Growth-Studio" },
       {
         name: "description",
         content:

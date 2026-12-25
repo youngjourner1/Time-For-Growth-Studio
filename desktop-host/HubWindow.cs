@@ -30,7 +30,7 @@ internal sealed class HubWindow : Form
     internal HubWindow(Uri hubUrl)
     {
         this.hubUrl = hubUrl;
-        Text = "Time For Growth Hub";
+        Text = "Time-For-Growth-Studio";
         StartPosition = FormStartPosition.CenterScreen;
         WindowState = FormWindowState.Maximized;
         Controls.Add(webView);
@@ -72,7 +72,7 @@ internal sealed class HubWindow : Form
             MessageBox.Show(
                 this,
                 $"The Hub desktop host could not initialize WebView2.\n\n{error.Message}",
-                "Time For Growth Hub",
+                "Time-For-Growth-Studio",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             Environment.ExitCode = 1;

@@ -242,7 +242,7 @@ export function ConcatEmbeddedEditor({
           Edit in Concat
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          The actual Concat interface is available through the Windows Time For Growth Hub host, not
+          The actual Concat interface is available through the Windows Time-For-Growth-Studio host, not
           in a regular browser tab.
         </p>
         <div className="mt-4 rounded-md border border-border bg-muted/30 p-4 text-sm">

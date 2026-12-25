@@ -13,7 +13,7 @@ import {
 import { listNichePacks } from "@/lib/research/niche-packs";
 
 export const Route = createFileRoute("/_authenticated/calendar")({
-  head: () => ({ meta: [{ title: "Production calendar — Time For Growth Studio" }] }),
+  head: () => ({ meta: [{ title: "Production calendar — Time-For-Growth-Studio" }] }),
   component: CalendarPage,
 });
 

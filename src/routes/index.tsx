@@ -4,13 +4,13 @@ import { ArrowRight, Film, Image as ImageIcon, ListChecks, Youtube } from "lucid
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Time For Growth Studio — AI production factory for faceless YouTube channels" },
+      { title: "Time-For-Growth-Studio — AI production factory for faceless YouTube channels" },
       {
         name: "description",
         content:
           "Turn one idea into an original script, full storyboard, consistent character visuals, voiceover, rendered MP4 video and YouTube publish pack.",
       },
-      { property: "og:title", content: "Time For Growth Studio" },
+      { property: "og:title", content: "Time-For-Growth-Studio" },
       {
         property: "og:description",
         content:

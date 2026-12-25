@@ -102,7 +102,7 @@ async function shouldRetryResponse(response: Response): Promise<boolean> {
 export function openRouterHeaders(apiKey?: string, init?: HeadersInit): Headers {
   const headers = new Headers(init);
   const referer = process.env["OPENROUTER_HTTP_REFERER"]?.trim() || "http://localhost:8080";
-  const title = process.env["OPENROUTER_APP_TITLE"]?.trim() || "Time For Growth Studio";
+  const title = process.env["OPENROUTER_APP_TITLE"]?.trim() || "Time-For-Growth-Studio";
 
   headers.set("HTTP-Referer", referer);
   headers.set("X-Title", title);

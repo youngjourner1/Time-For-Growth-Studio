@@ -7,12 +7,12 @@ import { isSupabaseConfigured } from "@/integrations/supabase/config";
 export const Route = createFileRoute("/auth")({
   head: () => ({
     meta: [
-      { title: "Sign in — Time For Growth Studio" },
+      { title: "Sign in — Time-For-Growth-Studio" },
       {
         name: "description",
         content: "Sign in to your production studio to keep every script, storyboard and upload pack saved.",
       },
-      { property: "og:title", content: "Sign in — Time For Growth Studio" },
+      { property: "og:title", content: "Sign in — Time-For-Growth-Studio" },
       { property: "og:description", content: "Access your saved channels, projects and YouTube packs." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

@@ -10,7 +10,7 @@ import { usePipelineRunner } from "@/lib/pipeline-runner";
 export const Route = createFileRoute("/_authenticated/create")({
   head: () => ({
     meta: [
-      { title: "Create content — Time For Growth Studio" },
+      { title: "Create content — Time-For-Growth-Studio" },
       { name: "description", content: "Turn one idea into a script, storyboard and YouTube pack in one run." },
       { property: "og:title", content: "Create content" },
       { property: "og:description", content: "Idea in, full episode production pack out." },

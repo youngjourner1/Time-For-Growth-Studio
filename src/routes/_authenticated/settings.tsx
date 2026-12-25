@@ -9,7 +9,7 @@ import type { Json } from "@/integrations/supabase/types";
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({
     meta: [
-      { title: "Settings & usage — Time For Growth Studio" },
+      { title: "Settings & usage — Time-For-Growth-Studio" },
       {
         name: "description",
         content: "Providers, defaults and a log of every AI call in your studio.",
