@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
+  autoApproveResearchPackage,
   collectProjectResearch,
   DEFAULT_RESEARCH_SETTINGS,
   refreshResearchClaimStatus,
@@ -35,6 +36,7 @@ export const runProjectResearch = createServerFn({ method: "POST" })
         referenceUrls: z.array(z.string().url().max(1000)).max(5).optional(),
         saveAsChannelDefault: z.boolean().default(false),
         forceRefresh: z.boolean().default(false),
+        autoApprove: z.boolean().default(true),
       })
       .parse(input),
   )
@@ -97,7 +99,7 @@ export const runProjectResearch = createServerFn({ method: "POST" })
       }
     }
 
-    return collectProjectResearch({
+    const result = await collectProjectResearch({
       supabase: context.supabase,
       userId: context.userId,
       projectId: data.projectId,
@@ -106,6 +108,41 @@ export const runProjectResearch = createServerFn({ method: "POST" })
       settings,
       forceRefresh: data.forceRefresh,
       referenceUrls: data.referenceUrls ?? [],
+    });
+
+    if (data.autoApprove) {
+      try {
+        const approval = await autoApproveResearchPackage({
+          supabase: context.supabase,
+          userId: context.userId,
+          projectId: data.projectId,
+          researchId: result.researchId,
+        });
+        if (approval.approved) {
+          return {
+            ...result,
+            status: "approved",
+            claimCount: approval.verifiedClaimCount,
+            unresolvedQuestions: [],
+            autoApproval: approval,
+          };
+        }
+        return { ...result, autoApproval: approval };
+      } catch (err) {
+        console.warn("[research] Auto-approval could not complete:", err);
+      }
+    }
+    return result;
+  });
+
+export const autoApproveProjectResearch = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: unknown) => z.object({ projectId: z.string().uuid() }).parse(input))
+  .handler(async ({ context, data }) => {
+    return autoApproveResearchPackage({
+      supabase: context.supabase,
+      userId: context.userId,
+      projectId: data.projectId,
     });
   });
 

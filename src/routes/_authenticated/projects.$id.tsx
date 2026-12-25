@@ -32,6 +32,7 @@ import { createZip, type ZipEntry } from "@/lib/zip";
 import { RenderVideoTab } from "@/components/RenderVideoTab";
 import {
   approveResearchPackage,
+  autoApproveProjectResearch,
   excludeResearchClaim,
   reviewResearchEvidence,
   runProjectResearch,
@@ -495,6 +496,7 @@ function Workspace() {
   const collectResearch = useServerFn(runProjectResearch);
   const reviewEvidence = useServerFn(reviewResearchEvidence);
   const approveResearch = useServerFn(approveResearchPackage);
+  const autoApproveResearch = useServerFn(autoApproveProjectResearch);
   const excludeClaim = useServerFn(excludeResearchClaim);
   const [selectedNichePackId, setSelectedNichePackId] = useState("universal");
   const [saveChannelResearchDefault, setSaveChannelResearchDefault] = useState(false);
@@ -1294,15 +1296,33 @@ function Workspace() {
                   </ul>
                 )}
                 {data.researchPackage.review_status === "review_required" && (
-                  <Action
-                    busy={busy === "research-approval"}
-                    disabled={!researchApprovalReady}
-                    onClick={() =>
-                      act("research-approval", () => approveResearch({ data: { projectId: id } }))
-                    }
-                  >
-                    <Check className="h-3.5 w-3.5" /> Approve reviewed research
-                  </Action>
+                  <div className="flex flex-wrap gap-2">
+                    <Action
+                      busy={busy === "research-auto-approval"}
+                      onClick={() =>
+                        act("research-auto-approval", async () => {
+                          const res = await autoApproveResearch({ data: { projectId: id } });
+                          if (!res.approved) {
+                            throw new Error(
+                              res.reason ??
+                                "Could not auto-approve research package; review remaining claims manually.",
+                            );
+                          }
+                        })
+                      }
+                    >
+                      <Sparkles className="h-3.5 w-3.5" /> Auto-approve verified research
+                    </Action>
+                    <Action
+                      busy={busy === "research-approval"}
+                      disabled={!researchApprovalReady}
+                      onClick={() =>
+                        act("research-approval", () => approveResearch({ data: { projectId: id } }))
+                      }
+                    >
+                      <Check className="h-3.5 w-3.5" /> Approve reviewed research
+                    </Action>
+                  </div>
                 )}
               </div>
             ) : (

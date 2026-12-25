@@ -37,6 +37,7 @@ import {
   importYouTubeChannel,
 } from "@/lib/studio.functions";
 import {
+  autoDiscoverNicheAndCreateChannel,
   generateBestCharacterDna,
   learnFromYouTubeChannel,
   saveYouTubeApiKey,
@@ -96,6 +97,7 @@ function Channels() {
   const saveYtKey = useServerFn(saveYouTubeApiKey);
   const searchYt = useServerFn(searchYouTubeNiche);
   const synthesizeNiche = useServerFn(synthesizeChannelAndCharacterFromSearch);
+  const autoDiscoverNiche = useServerFn(autoDiscoverNicheAndCreateChannel);
 
   // Add / Discover states
   const [addMode, setAddMode] = useState<"search" | "youtube" | "manual">("search");
@@ -118,6 +120,7 @@ function Channels() {
   const [synthChannelName, setSynthChannelName] = useState("");
   const [synthRatio, setSynthRatio] = useState<"16:9" | "9:16">("16:9");
   const [isSynthesizing, setIsSynthesizing] = useState(false);
+  const [isAutoDiscovering, setIsAutoDiscovering] = useState(false);
 
   // YouTube API Key drawer
   const [showKeySetup, setShowKeySetup] = useState(false);
@@ -145,7 +148,7 @@ function Channels() {
     try {
       const res = await searchYt({ data: { query: searchQuery.trim() } });
       setSearchResults(res);
-      setSelectedBenchmarks(res.channels.slice(0, 2).map((c) => c.handleUrl));
+      setSelectedBenchmarks(res.channels.slice(0, 8).map((c) => c.handleUrl));
     } catch (e) {
       setMsg({
         text: e instanceof Error ? e.message : "YouTube search failed.",
@@ -158,13 +161,22 @@ function Channels() {
 
   const toggleBenchmark = (url: string) => {
     setSelectedBenchmarks((prev) =>
-      prev.includes(url) ? prev.filter((u) => u !== url) : prev.length < 4 ? [...prev, url] : prev,
+      prev.includes(url) ? prev.filter((u) => u !== url) : prev.length < 12 ? [...prev, url] : prev,
     );
   };
 
   const handleSynthesizeFromSearch = async () => {
     const query = searchResults?.query || searchQuery.trim();
     if (!query) return;
+    const availableCount = searchResults?.channels.length ?? 0;
+    const minRequired = availableCount >= 8 ? 8 : Math.min(availableCount, 1);
+    if (selectedBenchmarks.length < minRequired) {
+      setMsg({
+        text: `Select at least ${minRequired} benchmark channels (8–12 recommended) before synthesizing DNA.`,
+        type: "err",
+      });
+      return;
+    }
     setIsSynthesizing(true);
     setMsg(null);
     try {
@@ -183,7 +195,7 @@ function Channels() {
         },
       });
       setMsg({
-        text: `Created channel "${res.channel?.name}" and tailored Character DNA "${res.character?.name}"!`,
+        text: `Created channel "${res.channel?.name}" from ${selectedBenchmarks.length} benchmark channels and tailored Character DNA "${res.character?.name}"!`,
         type: "ok",
       });
       setSynthChannelName("");
@@ -195,6 +207,31 @@ function Channels() {
       });
     } finally {
       setIsSynthesizing(false);
+    }
+  };
+
+  const handleAutoDiscoverNiche = async () => {
+    setIsAutoDiscovering(true);
+    setMsg(null);
+    try {
+      const res = await autoDiscoverNiche({
+        data: {
+          broadInterest: searchQuery.trim() || niche.trim() || undefined,
+          aspectRatio: synthRatio,
+        },
+      });
+      setMsg({
+        text: `Auto-discovered niche "${res.discoveredNiche}" (${res.benchmarkCount} benchmark channels synced) → Created channel "${res.channel?.name}" + Character "${res.character?.name}"!`,
+        type: "ok",
+      });
+      await qc.invalidateQueries({ queryKey: ["workspace"] });
+    } catch (e) {
+      setMsg({
+        text: e instanceof Error ? e.message : "Auto niche discovery failed.",
+        type: "err",
+      });
+    } finally {
+      setIsAutoDiscovering(false);
     }
   };
 
@@ -517,6 +554,25 @@ function Channels() {
                   </>
                 )}
               </button>
+              <button
+                type="button"
+                disabled={isAutoDiscovering || isSynthesizing}
+                onClick={handleAutoDiscoverNiche}
+                title="No topic in mind? Automatically discover a high-potential niche, analyze 8–12 benchmark channels, and sync DNA + Character DNA."
+                className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-4 py-3 text-sm font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
+              >
+                {isAutoDiscovering ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Discovering Niche &amp; Syncing DNA...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    <span>Auto-Discover Niche &amp; Sync DNA</span>
+                  </>
+                )}
+              </button>
             </div>
 
             {searchResults && (
@@ -527,8 +583,14 @@ function Channels() {
                     {searchResults.channels.length} channels · {searchResults.videos.length} top
                     videos)
                   </span>
-                  <span className="rounded bg-background px-2 py-0.5 text-[11px] text-muted-foreground border border-border">
-                    Select up to 4 benchmark channels below, or synthesize directly
+                  <span
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                      selectedBenchmarks.length >= 8 && selectedBenchmarks.length <= 12
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-border bg-background text-muted-foreground"
+                    }`}
+                  >
+                    Benchmark selection: {selectedBenchmarks.length} / 8–12 channels
                   </span>
                 </div>
 
@@ -561,11 +623,9 @@ function Channels() {
                               <p className="truncate text-xs font-semibold">{ch.title}</p>
                               {picked && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-primary" />}
                             </div>
-                            {ch.subscriberCount && (
-                              <p className="text-[11px] text-muted-foreground">
-                                {ch.subscriberCount}
-                              </p>
-                            )}
+                            <p className="mt-0.5 inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground/85">
+                              {ch.subscriberCount || "Subscribers hidden"}
+                            </p>
                             {ch.description && (
                               <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
                                 {ch.description}

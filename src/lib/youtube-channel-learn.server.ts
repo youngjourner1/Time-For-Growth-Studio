@@ -320,6 +320,30 @@ async function fetchPublicRssVideos(channelId: string): Promise<YouTubeVideoData
   });
 }
 
+function extractYouTubeChannelSubscriberText(ch: any): string {
+  const candidates = [textRuns(ch.videoCountText), textRuns(ch.subscriberCountText)]
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const withSubLabel = candidates.find((s) => /subscriber|\bsubs?\b/i.test(s));
+  if (withSubLabel) return withSubLabel;
+  const numeric = candidates.find((s) => !s.startsWith("@") && /\d/.test(s));
+  if (numeric) return numeric;
+  return "";
+}
+
+function parseCompactSubscriberCount(text?: string): number {
+  if (!text) return 0;
+  const match = text.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*([KMB])?/i);
+  if (!match) return 0;
+  const num = parseFloat(match[1]!);
+  if (!Number.isFinite(num)) return 0;
+  const unit = (match[2] ?? "").toUpperCase();
+  if (unit === "B") return num * 1_000_000_000;
+  if (unit === "M") return num * 1_000_000;
+  if (unit === "K") return num * 1_000;
+  return num;
+}
+
 async function publicSearchYouTube(query: string): Promise<{
   channels: YouTubeSearchChannelHit[];
   videos: YouTubeSearchVideoHit[];
@@ -347,14 +371,16 @@ async function publicSearchYouTube(query: string): Promise<{
     const thumbs = ch.thumbnail?.thumbnails as { url?: string }[] | undefined;
     let thumbUrl = thumbs?.[thumbs.length - 1]?.url ?? null;
     if (thumbUrl && thumbUrl.startsWith("//")) thumbUrl = `https:${thumbUrl}`;
+    const rawSubscriberText = extractYouTubeChannelSubscriberText(ch);
+    const rawVideoCount = textRuns(ch.subscriberCountText);
     channelsMap.set(id, {
       channelId: id,
       title: textRuns(ch.title) || "YouTube Channel",
       description: textRuns(ch.descriptionSnippet),
       handleUrl: canonical.startsWith("http") ? canonical : `https://www.youtube.com${canonical}`,
       thumbnailUrl: thumbUrl,
-      subscriberCount: textRuns(ch.videoCountText) || textRuns(ch.subscriberCountText) || "",
-      videoCount: "",
+      subscriberCount: rawSubscriberText,
+      videoCount: /\bvideo/i.test(rawVideoCount) ? rawVideoCount : "",
     });
   }
 
@@ -401,7 +427,7 @@ async function publicSearchYouTube(query: string): Promise<{
   }
 
   return {
-    channels: [...channelsMap.values()].slice(0, 10),
+    channels: [...channelsMap.values()].slice(0, 20),
     videos,
   };
 }
@@ -801,7 +827,7 @@ export const searchYouTubeNiche = createServerFn({ method: "POST" })
       try {
         const [chRes, vidRes] = await Promise.all([
           fetch(
-            `https://www.googleapis.com/youtube/v3/search?part=snippet&type=channel&maxResults=8&q=${encodeURIComponent(data.query)}&key=${apiKey}`,
+            `https://www.googleapis.com/youtube/v3/search?part=snippet&type=channel&maxResults=20&q=${encodeURIComponent(data.query)}&key=${apiKey}`,
           ),
           fetch(
             `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&maxResults=12&q=${encodeURIComponent(data.query)}&key=${apiKey}`,
@@ -904,7 +930,7 @@ export const synthesizeChannelAndCharacterFromSearch = createServerFn({ method: 
       .object({
         nicheQuery: z.string().trim().min(2).max(200),
         customChannelName: z.string().trim().max(120).optional(),
-        benchmarkChannelUrls: z.array(z.string().min(1)).max(5).optional(),
+        benchmarkChannelUrls: z.array(z.string().min(1)).max(12).optional(),
         topVideos: z
           .array(
             z.object({
@@ -924,22 +950,40 @@ export const synthesizeChannelAndCharacterFromSearch = createServerFn({ method: 
     const { callJson } = await import("@/lib/ai.server");
     const apiKey = await resolveYouTubeApiKey(context.supabase, context.userId);
 
-    const fetchedBenchmarks: { title: string; description: string; videos: string[] }[] = [];
-    for (const url of (data.benchmarkChannelUrls ?? []).slice(0, 4)) {
-      try {
-        const bundle = await fetchChannelBundle(url, apiKey);
-        fetchedBenchmarks.push({
-          title: bundle.channelInfo.snippet.title,
-          description: bundle.channelInfo.snippet.description.slice(0, 500),
-          videos: bundle.videos
-            .slice(0, 8)
-            .map(
-              (v) =>
-                `"${v.snippet.title}" (${parseInt(v.statistics.viewCount ?? "0", 10).toLocaleString()} views)`,
-            ),
-        });
-      } catch {
-        // Ignore single channel fetch errors in multi-channel synthesis
+    const targetUrls = (data.benchmarkChannelUrls ?? []).slice(0, 12);
+    const fetchedBenchmarks: {
+      title: string;
+      subscriberCount: string;
+      description: string;
+      videos: string[];
+      url: string;
+    }[] = [];
+
+    for (let i = 0; i < targetUrls.length; i += 4) {
+      const batch = targetUrls.slice(i, i + 4);
+      const results = await Promise.all(
+        batch.map(async (url) => {
+          try {
+            const bundle = await fetchChannelBundle(url, apiKey);
+            return {
+              url,
+              title: bundle.channelInfo.snippet.title,
+              subscriberCount: bundle.channelInfo.statistics.subscriberCount ?? "0",
+              description: bundle.channelInfo.snippet.description.slice(0, 500),
+              videos: bundle.videos
+                .slice(0, 6)
+                .map(
+                  (v) =>
+                    `"${v.snippet.title}" (${parseInt(v.statistics.viewCount ?? "0", 10).toLocaleString()} views)`,
+                ),
+            };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const item of results) {
+        if (item) fetchedBenchmarks.push(item);
       }
     }
 
@@ -954,7 +998,7 @@ export const synthesizeChannelAndCharacterFromSearch = createServerFn({ method: 
     const benchmarkText = fetchedBenchmarks
       .map(
         (b) =>
-          `BENCHMARK CHANNEL: ${b.title}\nBio: ${b.description}\nTop videos:\n${b.videos.join("\n")}`,
+          `BENCHMARK CHANNEL: ${b.title} (${parseInt(b.subscriberCount || "0", 10).toLocaleString()} subscribers)\nBio: ${b.description}\nTop videos:\n${b.videos.join("\n")}`,
       )
       .join("\n\n");
 
@@ -988,6 +1032,11 @@ ${searchVideosText ? `TOP PERFORMING YOUTUBE VIDEOS IN THIS NICHE:\n${searchVide
       visual_style: pack.dna.visual_style || matchedPreset?.promptGuide || "",
       default_aspect_ratio: data.aspectRatio ?? pack.dna.default_aspect_ratio ?? "16:9",
       synthesized_from_query: data.nicheQuery,
+      benchmark_channels: fetchedBenchmarks.map((b) => ({
+        title: b.title,
+        url: b.url,
+        subscriber_count: b.subscriberCount,
+      })),
       youtube_learned_at: new Date().toISOString(),
     };
 
@@ -1026,6 +1075,276 @@ ${searchVideosText ? `TOP PERFORMING YOUTUBE VIDEOS IN THIS NICHE:\n${searchVide
       channel: createdChannel,
       character: createdCharacter,
       pack,
+    };
+  });
+
+const AUTO_NICHE_DISCOVERY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["niche_name", "search_query", "rationale", "recommended_niche_pack_id"],
+  properties: {
+    niche_name: { type: "string", minLength: 3, maxLength: 80 },
+    search_query: { type: "string", minLength: 3, maxLength: 100 },
+    rationale: { type: "string", minLength: 15, maxLength: 300 },
+    recommended_niche_pack_id: { type: "string", minLength: 2, maxLength: 60 },
+  },
+};
+
+export const autoDiscoverNicheAndCreateChannel = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: unknown) =>
+    z
+      .object({
+        broadInterest: z.string().trim().max(120).optional(),
+        aspectRatio: z.enum(["16:9", "9:16"]).optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ context, data }) => {
+    const { callJson } = await import("@/lib/ai.server");
+    const { isKnownNichePack } = await import("@/lib/research/niche-packs");
+
+    const { data: existingChannels } = await context.supabase
+      .from("channels")
+      .select("name,niche")
+      .eq("user_id", context.userId);
+    const existingList = (existingChannels ?? [])
+      .map((c) => `${c.name} (${c.niche ?? "general"})`)
+      .join(", ");
+
+    const suggestion = await callJson<{
+      niche_name: string;
+      search_query: string;
+      rationale: string;
+      recommended_niche_pack_id: string;
+    }>({
+      instructions: `You are an elite YouTube growth strategist. Pick ONE high-demand, high-RPM, evergreen, faceless-friendly YouTube niche with strong storytelling potential and repeatable series formats.
+Avoid duplicating any niches the creator already owns.
+Choose a short, high-signal YouTube search query (3-5 words) that surfaces popular channels in this niche.
+For recommended_niche_pack_id, prefer one of: "universal", "science_explainer", "history_documentary", "personal_finance", "psychology_self_improvement", "tech_ai_news".`,
+      input: `${existingList ? `EXISTING CHANNELS (do not duplicate): ${existingList}\n` : ""}${data.broadInterest ? `OPTIONAL BROAD INTEREST: "${data.broadInterest}"\n` : ""}PREFERRED FORMAT: ${data.aspectRatio ?? "16:9"}`,
+      userId: context.userId,
+      supabase: context.supabase,
+      effort: "medium",
+      schemaName: "auto_discovered_niche",
+      schema: AUTO_NICHE_DISCOVERY_SCHEMA,
+    });
+
+    const apiKey = await resolveYouTubeApiKey(context.supabase, context.userId);
+    let discoveredChannels: YouTubeSearchChannelHit[] = [];
+    let discoveredVideos: YouTubeSearchVideoHit[] = [];
+
+    if (apiKey) {
+      try {
+        const [chRes, vidRes] = await Promise.all([
+          fetch(
+            `https://www.googleapis.com/youtube/v3/search?part=snippet&type=channel&maxResults=20&q=${encodeURIComponent(suggestion.search_query)}&key=${apiKey}`,
+          ),
+          fetch(
+            `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&maxResults=12&q=${encodeURIComponent(suggestion.search_query)}&key=${apiKey}`,
+          ),
+        ]);
+        if (chRes.ok && vidRes.ok) {
+          const chJson = (await chRes.json()) as { items?: any[] };
+          const vidJson = (await vidRes.json()) as { items?: any[] };
+          const chIds = (chJson.items ?? []).map((i) => i.id?.channelId).filter(Boolean);
+          const vIds = (vidJson.items ?? []).map((i) => i.id?.videoId).filter(Boolean);
+          const [chDetails, vidDetails] = await Promise.all([
+            chIds.length
+              ? fetch(
+                  `https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&id=${chIds.join(",")}&key=${apiKey}`,
+                ).then((r) => (r.ok ? r.json() : { items: [] }))
+              : Promise.resolve({ items: [] }),
+            fetchVideoDetailsWithApi(vIds, apiKey),
+          ]);
+          discoveredChannels = ((chDetails as any).items ?? []).map((c: YouTubeChannelData) => ({
+            channelId: c.id,
+            title: c.snippet.title,
+            description: c.snippet.description.slice(0, 220),
+            handleUrl: c.snippet.customUrl
+              ? `https://www.youtube.com/${c.snippet.customUrl}`
+              : `https://www.youtube.com/channel/${c.id}`,
+            thumbnailUrl:
+              c.snippet.thumbnails?.medium?.url ?? c.snippet.thumbnails?.default?.url ?? null,
+            subscriberCount: c.statistics.subscriberCount
+              ? `${parseInt(c.statistics.subscriberCount, 10).toLocaleString()} subscribers`
+              : "",
+            videoCount: c.statistics.videoCount ?? "",
+          }));
+          discoveredVideos = vidDetails.map((v) => ({
+            videoId: v.id,
+            title: v.snippet.title,
+            channelId: v.snippet.channelId ?? "",
+            channelTitle: v.snippet.channelTitle ?? "",
+            viewCountText: v.statistics.viewCount
+              ? `${parseInt(v.statistics.viewCount, 10).toLocaleString()} views`
+              : "",
+            publishedTimeText: v.snippet.publishedAt
+              ? new Date(v.snippet.publishedAt).toLocaleDateString()
+              : "",
+            thumbnailUrl:
+              v.snippet.thumbnails?.high?.url ?? v.snippet.thumbnails?.medium?.url ?? null,
+            descriptionExcerpt: v.snippet.description.slice(0, 180),
+          }));
+        }
+      } catch (err) {
+        console.warn("[auto-niche] YouTube Data API search failed, using public search:", err);
+      }
+    }
+
+    if (discoveredChannels.length === 0) {
+      const pub = await publicSearchYouTube(suggestion.search_query);
+      discoveredChannels = pub.channels;
+      discoveredVideos = pub.videos;
+    }
+
+    // Sort by subscriber count descending and pick 8-12 top benchmarks
+    const rankedBenchmarks = [...discoveredChannels]
+      .sort(
+        (a, b) =>
+          parseCompactSubscriberCount(b.subscriberCount) -
+          parseCompactSubscriberCount(a.subscriberCount),
+      )
+      .slice(0, 12);
+
+    const fetchedBenchmarks: {
+      title: string;
+      subscriberCount: string;
+      description: string;
+      videos: string[];
+      url: string;
+    }[] = [];
+
+    for (let i = 0; i < rankedBenchmarks.length; i += 4) {
+      const batch = rankedBenchmarks.slice(i, i + 4);
+      const results = await Promise.all(
+        batch.map(async (ch) => {
+          try {
+            const bundle = await fetchChannelBundle(ch.handleUrl, apiKey);
+            return {
+              url: ch.handleUrl,
+              title: bundle.channelInfo.snippet.title,
+              subscriberCount:
+                bundle.channelInfo.statistics.subscriberCount || ch.subscriberCount || "0",
+              description: bundle.channelInfo.snippet.description.slice(0, 400),
+              videos: bundle.videos
+                .slice(0, 5)
+                .map(
+                  (v) =>
+                    `"${v.snippet.title}" (${parseInt(v.statistics.viewCount ?? "0", 10).toLocaleString()} views)`,
+                ),
+            };
+          } catch {
+            return {
+              url: ch.handleUrl,
+              title: ch.title,
+              subscriberCount: ch.subscriberCount || "0",
+              description: ch.description,
+              videos: [],
+            };
+          }
+        }),
+      );
+      fetchedBenchmarks.push(...results);
+    }
+
+    const searchVideosText = discoveredVideos
+      .slice(0, 12)
+      .map(
+        (v, i) =>
+          `${i + 1}. "${v.title}" by ${v.channelTitle ?? "Creator"} (${v.viewCountText ?? ""})`,
+      )
+      .join("\n");
+
+    const benchmarkText = fetchedBenchmarks
+      .map(
+        (b) =>
+          `BENCHMARK: ${b.title} (${b.subscriberCount})\nBio: ${b.description}\nTop videos:\n${b.videos.join("\n")}`,
+      )
+      .join("\n\n");
+
+    const pack = await callJson<SynthesizedChannelPack>({
+      instructions: `You are a world-class YouTube strategist, growth analyst, and character art director.
+Synthesize the BEST possible original YouTube Channel DNA and recurring Character DNA for this auto-discovered niche.
+Choose the strongest visual style preset ID from our studio catalog:
+${STYLE_CATALOG_SUMMARY}
+Make the Channel DNA concrete, high-retention, and immediately usable across scripts, storyboards, hooks, titles, and Shorts. Make the Character DNA iconic, specific, and visually consistent across AI image generations.`,
+      input: `AUTO-DISCOVERED NICHE: "${suggestion.niche_name}"
+SEARCH QUERY: "${suggestion.search_query}"
+WHY THIS NICHE: ${suggestion.rationale}
+PREFERRED FORMAT: ${data.aspectRatio ?? "16:9"}
+
+${benchmarkText ? `BENCHMARK CHANNELS (${fetchedBenchmarks.length}):\n${benchmarkText}\n` : ""}
+${searchVideosText ? `TOP PERFORMING VIDEOS:\n${searchVideosText}` : ""}`,
+      userId: context.userId,
+      supabase: context.supabase,
+      effort: "high",
+      schemaName: "synthesized_auto_niche_channel_and_character",
+      schema: SYNTHESIZED_PACK_SCHEMA,
+    });
+
+    const matchedPreset = findVisualStylePreset(pack.dna.recommended_style_preset);
+    const nichePackId = isKnownNichePack(suggestion.recommended_niche_pack_id)
+      ? suggestion.recommended_niche_pack_id
+      : "universal";
+
+    const dnaPayload = {
+      ...pack.dna,
+      visual_style: pack.dna.visual_style || matchedPreset?.promptGuide || "",
+      default_aspect_ratio: data.aspectRatio ?? pack.dna.default_aspect_ratio ?? "16:9",
+      synthesized_from_query: suggestion.search_query,
+      auto_discovered: true,
+      auto_discovery_rationale: suggestion.rationale,
+      benchmark_channels: fetchedBenchmarks.map((b) => ({
+        title: b.title,
+        url: b.url,
+        subscriber_count: b.subscriberCount,
+      })),
+      youtube_learned_at: new Date().toISOString(),
+    };
+
+    const { data: createdChannel, error: chErr } = await context.supabase
+      .from("channels")
+      .insert({
+        user_id: context.userId,
+        name: pack.channel_name,
+        description: pack.channel_description,
+        niche: pack.dna.niche || suggestion.niche_name,
+        niche_pack_id: nichePackId,
+        dna: dnaPayload as unknown as Json,
+      })
+      .select()
+      .single();
+    if (chErr) throw new Error(`Could not create auto-discovered channel: ${chErr.message}`);
+
+    const charData = pack.recommended_character;
+    const { data: createdCharacter, error: charErr } = await context.supabase
+      .from("characters")
+      .insert({
+        user_id: context.userId,
+        channel_id: createdChannel!.id,
+        name: charData.name,
+        description: charData.description,
+        canonical_prompt: charData.canonical_prompt,
+        negative_prompt: charData.negative_prompt,
+        spec: charData.spec as unknown as Json,
+        is_default: true,
+      })
+      .select()
+      .single();
+    if (charErr) {
+      throw new Error(`Channel created, but character save failed: ${charErr.message}`);
+    }
+
+    return {
+      ok: true,
+      discoveredNiche: suggestion.niche_name,
+      searchQuery: suggestion.search_query,
+      rationale: suggestion.rationale,
+      benchmarkCount: fetchedBenchmarks.length,
+      benchmarks: rankedBenchmarks,
+      channel: createdChannel,
+      character: createdCharacter,
     };
   });
 

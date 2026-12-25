@@ -692,3 +692,255 @@ export async function refreshResearchClaimStatus(
     .eq("project_id", projectId);
   if (error) throw new Error(`Could not update claim review status: ${error.message}`);
 }
+
+export async function autoApproveResearchPackage(input: {
+  supabase: ResearchClient;
+  userId: string;
+  projectId: string;
+  researchId?: string;
+}): Promise<{
+  approved: boolean;
+  verifiedClaimCount: number;
+  acceptedEvidenceCount: number;
+  excludedClaimCount: number;
+  reason?: string;
+}> {
+  const { supabase, userId, projectId } = input;
+  let query = supabase
+    .from("research")
+    .select("id,niche_pack_id,claim_ids,source_ids,completeness_score,review_status,research_settings,unresolved_questions")
+    .eq("project_id", projectId)
+    .not("provider", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (input.researchId) {
+    query = query.eq("id", input.researchId);
+  }
+  const { data: packageRow, error: packageError } = await query.maybeSingle();
+  if (packageError) throw new Error(`Could not load research package: ${packageError.message}`);
+  if (!packageRow) {
+    return {
+      approved: false,
+      verifiedClaimCount: 0,
+      acceptedEvidenceCount: 0,
+      excludedClaimCount: 0,
+      reason: "No research package found.",
+    };
+  }
+  if (packageRow.review_status === "approved") {
+    return {
+      approved: true,
+      verifiedClaimCount: (packageRow.claim_ids ?? []).length,
+      acceptedEvidenceCount: 0,
+      excludedClaimCount: 0,
+    };
+  }
+
+  const sourceIds = packageRow.source_ids ?? [];
+  const claimIds = packageRow.claim_ids ?? [];
+  if (!sourceIds.length || !claimIds.length) {
+    return {
+      approved: false,
+      verifiedClaimCount: 0,
+      acceptedEvidenceCount: 0,
+      excludedClaimCount: 0,
+      reason: "Research package has no sources or claims to approve.",
+    };
+  }
+
+  const now = new Date().toISOString();
+  const [evidenceRes, snapshotsRes, sourcesRes] = await Promise.all([
+    supabase
+      .from("claim_evidence")
+      .select("id,claim_id,source_id,source_snapshot_id,quotation,support_position,reviewer_decision")
+      .eq("project_id", projectId)
+      .in("claim_id", claimIds),
+    supabase
+      .from("source_snapshots")
+      .select("id,source_id,capture_status,checksum_sha256,normalized_text")
+      .eq("project_id", projectId)
+      .in("source_id", sourceIds),
+    supabase
+      .from("research_sources")
+      .select("id,raw_metadata")
+      .eq("project_id", projectId)
+      .in("id", sourceIds),
+  ]);
+  if (evidenceRes.error) {
+    throw new Error(`Could not load claim evidence for auto-approval: ${evidenceRes.error.message}`);
+  }
+  if (snapshotsRes.error) {
+    throw new Error(`Could not load source snapshots for auto-approval: ${snapshotsRes.error.message}`);
+  }
+  if (sourcesRes.error) {
+    throw new Error(`Could not load research sources for auto-approval: ${sourcesRes.error.message}`);
+  }
+
+  const snapshotById = new Map(
+    (snapshotsRes.data ?? [])
+      .filter(
+        (s) =>
+          s.capture_status === "captured" &&
+          typeof s.checksum_sha256 === "string" &&
+          /^[a-f0-9]{64}$/.test(s.checksum_sha256),
+      )
+      .map((s) => [s.id, s]),
+  );
+
+  let acceptedEvidenceCount = 0;
+  let excludedClaimCount = 0;
+  const verifiedClaimIds: string[] = [];
+
+  for (const claimId of claimIds) {
+    const claimEvidence = (evidenceRes.data ?? []).filter((ev) => ev.claim_id === claimId);
+    const hasContradiction = claimEvidence.some((ev) => ev.support_position === "contradicts");
+    const validSupporting = claimEvidence.filter((ev) => {
+      if (ev.support_position !== "supports") return false;
+      if (!ev.source_id || !sourceIds.includes(ev.source_id)) return false;
+      if (!ev.source_snapshot_id) return false;
+      const snap = snapshotById.get(ev.source_snapshot_id);
+      if (!snap || snap.source_id !== ev.source_id) return false;
+      return isVerbatimEvidenceQuote(ev.quotation ?? "", snap.normalized_text ?? "");
+    });
+
+    if (validSupporting.length > 0 && !hasContradiction) {
+      const toAcceptIds = validSupporting
+        .filter((ev) => ev.reviewer_decision !== "accepted")
+        .map((ev) => ev.id);
+      if (toAcceptIds.length > 0) {
+        const { error: acceptErr } = await supabase
+          .from("claim_evidence")
+          .update({
+            reviewer_decision: "accepted",
+            reviewer_id: userId,
+            reviewer_note: "Auto-approved verified verbatim evidence.",
+            checked_at: now,
+          })
+          .eq("project_id", projectId)
+          .in("id", toAcceptIds);
+        if (acceptErr) {
+          throw new Error(`Could not auto-accept evidence: ${acceptErr.message}`);
+        }
+        acceptedEvidenceCount += toAcceptIds.length;
+      }
+      await refreshResearchClaimStatus(supabase, projectId, claimId);
+      const { error: claimMetaErr } = await supabase
+        .from("claims")
+        .update({
+          status: "verified",
+          reviewed_by: userId,
+          reviewed_at: now,
+          reviewer_note: "Auto-approved from verified verbatim multi-source evidence.",
+          last_checked_at: now,
+        })
+        .eq("project_id", projectId)
+        .eq("id", claimId);
+      if (claimMetaErr) {
+        throw new Error(`Could not mark claim verified: ${claimMetaErr.message}`);
+      }
+      verifiedClaimIds.push(claimId);
+    } else {
+      const { error: exclErr } = await supabase
+        .from("claims")
+        .update({
+          status: hasContradiction ? "conflict" : "unsupported",
+          reviewed_by: userId,
+          reviewed_at: now,
+          reviewer_note: hasContradiction
+            ? "Auto-excluded due to contradictory source evidence."
+            : "Auto-excluded because no verbatim supporting snapshot quote was found.",
+          updated_at: now,
+        })
+        .eq("project_id", projectId)
+        .eq("id", claimId);
+      if (exclErr) {
+        throw new Error(`Could not mark unverified claim excluded: ${exclErr.message}`);
+      }
+      excludedClaimCount += 1;
+    }
+  }
+
+  if (verifiedClaimIds.length === 0) {
+    return {
+      approved: false,
+      verifiedClaimCount: 0,
+      acceptedEvidenceCount,
+      excludedClaimCount,
+      reason: "No claims had verbatim supporting evidence without contradictions.",
+    };
+  }
+
+  const rawSettings =
+    packageRow.research_settings && typeof packageRow.research_settings === "object"
+      ? (packageRow.research_settings as Record<string, unknown>)
+      : {};
+  const pack = getNichePack(packageRow.niche_pack_id);
+  const minimumSourceCount =
+    typeof rawSettings["minimumSourceCount"] === "number" ? rawSettings["minimumSourceCount"] : 3;
+  const minimumPrimarySourceRatio =
+    typeof rawSettings["minimumPrimarySourceRatio"] === "number"
+      ? rawSettings["minimumPrimarySourceRatio"]
+      : 0;
+
+  const primarySourceCount = (sourcesRes.data ?? []).filter((source) => {
+    const metadata = source.raw_metadata;
+    return (
+      metadata !== null &&
+      typeof metadata === "object" &&
+      !Array.isArray(metadata) &&
+      metadata["source_category"] === "primary"
+    );
+  }).length;
+
+  const completeness = calculateResearchCompleteness({
+    sourceCount: sourceIds.length,
+    snapshotCount: snapshotById.size,
+    claimCount: verifiedClaimIds.length,
+    evidenceCount: Math.max(acceptedEvidenceCount, verifiedClaimIds.length),
+    primarySourceCount,
+    minimumSourceCount,
+    minimumPrimarySourceRatio,
+  });
+
+  if (completeness.score < 70) {
+    return {
+      approved: false,
+      verifiedClaimCount: verifiedClaimIds.length,
+      acceptedEvidenceCount,
+      excludedClaimCount,
+      reason: `Completeness score ${completeness.score}% is below the 70% approval minimum.`,
+    };
+  }
+
+  const { error: approveErr } = await supabase
+    .from("research")
+    .update({
+      claim_ids: verifiedClaimIds,
+      completeness_score: completeness.score,
+      primary_source_ratio: completeness.primarySourceRatio,
+      review_status: "approved",
+      reviewed_by: userId,
+      reviewed_at: now,
+      unresolved_questions: [],
+      findings: verifiedClaimIds.map((id) => ({ claim_id: id, status: "verified" })),
+    })
+    .eq("id", packageRow.id)
+    .eq("project_id", projectId);
+
+  if (approveErr) {
+    return {
+      approved: false,
+      verifiedClaimCount: verifiedClaimIds.length,
+      acceptedEvidenceCount,
+      excludedClaimCount,
+      reason: approveErr.message,
+    };
+  }
+
+  return {
+    approved: true,
+    verifiedClaimCount: verifiedClaimIds.length,
+    acceptedEvidenceCount,
+    excludedClaimCount,
+  };
+}
