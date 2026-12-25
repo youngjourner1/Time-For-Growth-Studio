@@ -1,4 +1,5 @@
 import { isEdgeTtsVoice } from "./edge-tts-voices.ts";
+import { isKokoroVoice } from "./kokoro-voices.ts";
 
 export type AutoHandoffPhase = "voiceover" | "images" | "queue";
 
@@ -25,7 +26,8 @@ export function readAutoRenderChannelConfig(dna: unknown): {
   const enabled = obj["auto_voiceover_render"] === true;
   const candidateVoice = obj["default_edge_voice"];
   const voice =
-    typeof candidateVoice === "string" && isEdgeTtsVoice(candidateVoice)
+    typeof candidateVoice === "string" &&
+    (isEdgeTtsVoice(candidateVoice) || isKokoroVoice(candidateVoice))
       ? candidateVoice
       : "edge-en-US-ChristopherNeural";
   return { enabled, voice };

@@ -19,6 +19,7 @@ import { generateVoiceover } from "./voiceover.server";
 import { OPENROUTER_VOICES } from "./openrouter-voices";
 import { GEMINI_TTS_VOICES } from "./gemini-models";
 import { isEdgeTtsVoice } from "./edge-tts.server";
+import { isKokoroVoice } from "./kokoro-voices";
 import type { Json } from "@/integrations/supabase/types";
 import { classifyProductionError, getRetryDelayMs } from "./production/calendar";
 import { redactSensitiveText } from "./security/redaction";
@@ -89,11 +90,13 @@ async function advanceOnce(
     const voice = task["voice"];
     const requestId = task["requestId"];
     const isEdge = typeof voice === "string" && isEdgeTtsVoice(voice);
+    const isKokoro = typeof voice === "string" && isKokoroVoice(voice);
     if (
       typeof voice !== "string" ||
       (!OPENROUTER_VOICES.includes(voice as (typeof OPENROUTER_VOICES)[number]) &&
         !GEMINI_TTS_VOICES.includes(voice as (typeof GEMINI_TTS_VOICES)[number]) &&
-        !isEdge) ||
+        !isEdge &&
+        !isKokoro) ||
       typeof requestId !== "string" ||
       !requestId
     ) {

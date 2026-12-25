@@ -163,6 +163,52 @@ export type Database = {
         },
         "outcome" | "project_id" | "user_id"
       >;
+      mcp_oauth_clients: TypedTable<
+        {
+          client_id: string;
+          client_name: string;
+          client_secret_hash: string | null;
+          created_at: string;
+          grant_types: string[];
+          id: string;
+          redirect_uris: string[];
+          token_endpoint_auth_method: string;
+        },
+        "client_id"
+      >;
+      mcp_oauth_codes: TypedTable<
+        {
+          client_id: string;
+          code_challenge: string;
+          code_challenge_method: string;
+          code_hash: string;
+          consumed_at: string | null;
+          created_at: string;
+          expires_at: string;
+          redirect_uri: string;
+          resource: string | null;
+          scope: string;
+          user_id: string;
+        },
+        "client_id" | "code_challenge" | "code_hash" | "expires_at" | "redirect_uri" | "user_id"
+      >;
+      mcp_oauth_tokens: TypedTable<
+        {
+          client_id: string;
+          created_at: string;
+          expires_at: string;
+          id: string;
+          last_used_at: string | null;
+          refresh_expires_at: string | null;
+          refresh_token_hash: string | null;
+          resource: string | null;
+          revoked_at: string | null;
+          scope: string;
+          token_hash: string;
+          user_id: string;
+        },
+        "client_id" | "expires_at" | "token_hash" | "user_id"
+      >;
       media_assets: TypedTable<
         {
           approval_status: string;

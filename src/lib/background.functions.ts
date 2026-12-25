@@ -5,6 +5,7 @@ import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { getMediaConfig } from "@/lib/openrouter-media-settings.server";
 import { isEdgeTtsVoice, EDGE_TTS_VOICES } from "@/lib/edge-tts.server";
+import { isKokoroVoice } from "@/lib/kokoro-voices";
 import { z } from "zod";
 
 const Input = z.object({ projectId: z.string().uuid() });
@@ -40,7 +41,8 @@ export const startBackgroundVoiceover = createServerFn({ method: "POST" })
     }
 
     const isEdge = isEdgeTtsVoice(data.voice);
-    if (!isEdge) {
+    const isKokoro = isKokoroVoice(data.voice);
+    if (!isEdge && !isKokoro) {
       const prefs = settings?.prefs;
       if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) {
         throw new Error("Choose an audio provider key and model in Settings first.");

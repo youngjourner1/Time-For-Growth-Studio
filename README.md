@@ -131,7 +131,21 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The web studio listens on `http://localhost:8080` and exposes `GET /api/health` for container healthchecks.
+The web studio listens on `http://localhost:8080` and exposes `GET /api/health` for container healthchecks. Run `docker compose --profile kokoro up --build` to include the free local **Kokoro-82M** TTS container (`KOKORO_BASE_URL=http://kokoro:8880`).
+
+## Remote AI Agents (Claude & ChatGPT from Anywhere, $0 Cloud Hosting)
+
+Time-For-Growth-Studio includes a built-in **Remote MCP (Model Context Protocol)** server over **Streamable HTTP** (`/api/mcp`) with full **OAuth 2.1**, **RFC 9728 Protected Resource Metadata**, **RFC 7591 Dynamic Client Registration**, and **PKCE (`S256`)** (apply `drizzle/migrations/0019_remote_mcp_oauth.sql`), plus a headless stdio server (`npm run mcp`) for local Claude Desktop / Cursor clients.
+
+To connect Claude Web / Mobile or ChatGPT Apps from anywhere without paying for cloud GPUs:
+1. Run `docker compose up --build` (or `npm run dev:web` + `npm run worker:render`) on your machine.
+2. Expose port `8080` securely over HTTPS using a **free Cloudflare Tunnel** (`cloudflared tunnel --url http://localhost:8080` or a named Cloudflare Zero Trust tunnel on your own domain).
+3. Add **`https://<your-tunnel-domain>/api/mcp`** as a Custom Connector in Claude or ChatGPT and sign in with your Studio email/password on the `/oauth/authorize` screen.
+4. Create standalone Shorts (`studio_create_and_start_project`), synthesize **Kokoro-82M / Edge-TTS** narration (`studio_synthesize_voiceover`), generate/import scene visuals & B-roll (`studio_generate_visuals`), trigger **Skia + FFmpeg** rendering (`studio_render_mp4`), and receive signed MP4 download links directly inside the chat.
+
+### Kokoro TTS & Skia Overlay Renderer
+- **Kokoro-82M Neural Voices**: Select `Kokoro Michael`, `Adam`, `Fenrir`, `Heart`, `Bella`, `George`, or `Emma` in **Render & Edit** or **Channels & DNA**. Uses `KOKORO_BASE_URL` (e.g. `kokoro-fastapi-cpu`) or `ENABLE_IN_PROCESS_KOKORO=true`, automatically falling back to free **Edge-TTS** when no Kokoro runtime is active.
+- **Skia Motion Graphics & Kinetic Captions**: The FFmpeg renderer automatically composites GPU/Rust-backed Skia transparent PNG overlays (`@napi-rs/canvas`) for rounded caption pills, outline stroke subtitles, accent callout cards, and scene badges (set `RENDER_DISABLE_SKIA=true` to revert to pure FFmpeg `drawtext`).
 
 ## Free-first AI and short-form production
 

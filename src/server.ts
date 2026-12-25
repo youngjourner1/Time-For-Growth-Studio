@@ -2,6 +2,11 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import {
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  resolveRequestOrigin,
+} from "./lib/mcp/oauth-core";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -52,6 +57,31 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     ensureInProcessScheduler();
+    const pathname = new URL(request.url).pathname;
+    if (
+      pathname === "/.well-known/oauth-protected-resource" ||
+      pathname === "/.well-known/oauth-protected-resource/api/mcp"
+    ) {
+      const origin = resolveRequestOrigin(request);
+      return Response.json(buildProtectedResourceMetadata(origin), {
+        headers: {
+          "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
+    if (
+      pathname === "/.well-known/oauth-authorization-server" ||
+      pathname === "/.well-known/openid-configuration"
+    ) {
+      const origin = resolveRequestOrigin(request);
+      return Response.json(buildAuthorizationServerMetadata(origin), {
+        headers: {
+          "Cache-Control": "no-store",
+          "Access-Control-Allow-Origin": "*",
+        },
+      });
+    }
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

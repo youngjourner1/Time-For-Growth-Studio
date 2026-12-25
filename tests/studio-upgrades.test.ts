@@ -31,6 +31,22 @@ import {
   assertSafePublicHttpsUrl,
   extractReadableTextFromHtml,
 } from "../src/lib/research/providers/web-url.ts";
+import {
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  buildWwwAuthenticateHeader,
+  computePkceS256Challenge,
+  isValidOAuthRedirectUri,
+  verifyPkceS256,
+} from "../src/lib/mcp/oauth-core.ts";
+import { isKokoroVoice, resolveKokoroVoice } from "../src/lib/kokoro-voices.ts";
+import {
+  buildOverlayIntervals,
+  renderSceneSkiaOverlays,
+} from "../src/lib/rendering/skia-compositor.ts";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 test("auto render handoff slices voice, then images, then the render queue", () => {
   assert.equal(nextAutoHandoffPhase("voiceover", 0, false), "images");
@@ -381,4 +397,99 @@ test("Pexels media parser selects HD MP4 clips and detectAssetMime distinguishes
   ]);
   assert.deepEqual(detectAssetMime(mp4Header), { mimeType: "video/mp4", extension: "mp4" });
   assert.deepEqual(detectAssetMime(m4aHeader), { mimeType: "audio/mp4", extension: "m4a" });
+});
+
+test("MCP OAuth PKCE S256, redirect URIs, and RFC 9728 discovery metadata validate cleanly", () => {
+  const verifier = "a_very_secure_pkce_code_verifier_with_more_than_43_chars_12345";
+  const challenge = computePkceS256Challenge(verifier);
+  assert.equal(verifyPkceS256(verifier, challenge), true);
+  assert.equal(verifyPkceS256("wrong_verifier_with_enough_length_padding_1234567890", challenge), false);
+
+  assert.equal(isValidOAuthRedirectUri("https://claude.ai/api/mcp/auth_callback"), true);
+  assert.equal(isValidOAuthRedirectUri("https://chatgpt.com/connector_platform_oauth_redirect"), true);
+  assert.equal(isValidOAuthRedirectUri("http://localhost:8080/callback"), true);
+  assert.equal(isValidOAuthRedirectUri("http://evil.example.com/callback"), false);
+
+  const prm = buildProtectedResourceMetadata("https://studio.example.com");
+  assert.equal(prm.resource, "https://studio.example.com/api/mcp");
+  assert.deepEqual(prm.authorization_servers, ["https://studio.example.com"]);
+
+  const asMeta = buildAuthorizationServerMetadata("https://studio.example.com");
+  assert.equal(asMeta.registration_endpoint, "https://studio.example.com/api/oauth/register");
+  assert.deepEqual(asMeta.code_challenge_methods_supported, ["S256"]);
+  assert.match(
+    buildWwwAuthenticateHeader("https://studio.example.com"),
+    /resource_metadata="https:\/\/studio\.example\.com\/\.well-known\/oauth-protected-resource"/,
+  );
+});
+
+test("Kokoro voice catalog resolves neural IDs and works with auto-render channel config", () => {
+  assert.equal(isKokoroVoice("kokoro-am_michael"), true);
+  assert.equal(isKokoroVoice("af_heart"), true);
+  assert.equal(isKokoroVoice("edge-en-US-GuyNeural"), false);
+
+  const resolved = resolveKokoroVoice("kokoro-af_heart");
+  assert.equal(resolved.voice, "af_heart");
+  assert.equal(resolved.fallbackEdgeVoice, "edge-en-US-AriaNeural");
+
+  assert.deepEqual(
+    readAutoRenderChannelConfig({
+      auto_voiceover_render: true,
+      default_edge_voice: "kokoro-am_michael",
+    }),
+    {
+      enabled: true,
+      voice: "kokoro-am_michael",
+    },
+  );
+});
+
+test("Skia compositor builds overlay intervals and renders valid transparent PNG frames", async () => {
+  const scene: TimelineScene = {
+    id: "skia-scene-1",
+    scene_number: 2,
+    duration_seconds: 6,
+    start_seconds: 0,
+    end_seconds: 6,
+    narration: "Small daily patterns compound quickly.",
+    image_path: "scene-002.png",
+    camera_motion: "zoom_in",
+    transition: "crossfade",
+    transition_duration_seconds: 0.5,
+    caption_text: "Small daily patterns compound",
+    caption_words: [
+      { word: "Small daily patterns", start: 0.1, end: 2.4 },
+      { word: "compound quickly.", start: 2.5, end: 5.5 },
+    ],
+    motion_graphic_text: "Habit Compounding",
+  };
+
+  const intervals = buildOverlayIntervals(scene, true, true, "Habit Compounding");
+  assert.ok(intervals.length >= 2);
+  assert.equal(intervals[0]?.showMotionCard, true);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tfg-skia-test-"));
+  try {
+    const overlays = await renderSceneSkiaOverlays({
+      scene,
+      width: 1280,
+      height: 720,
+      overlayDir: tmpDir,
+      burnCaptions: true,
+      kineticCaptions: true,
+      captionPosition: "bottom",
+      captionStyle: "gold",
+      captionSize: "md",
+      visualFinish: "minimal_crisp",
+      motionGraphicText: "Habit Compounding",
+    });
+    assert.ok(Array.isArray(overlays) && overlays.length >= 2);
+    const pngBytes = await fs.readFile(overlays[0]!.pngPath);
+    assert.deepEqual(detectAssetMime(new Uint8Array(pngBytes)), {
+      mimeType: "image/png",
+      extension: "png",
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 });

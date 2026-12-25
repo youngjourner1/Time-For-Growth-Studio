@@ -17,6 +17,7 @@ import {
   mapConcurrentOrdered,
 } from "./render-helpers.ts";
 import { resolveSceneAnimation } from "./animation-spec.ts";
+import { renderSceneSkiaOverlays } from "./skia-compositor.ts";
 
 export { buildVisualFinishFilter, getSceneCacheKey, mapConcurrentOrdered } from "./render-helpers.ts";
 
@@ -157,7 +158,78 @@ export async function renderSceneChunk({
     filterChain = `${preScale},${motionFilter}${finishFilter},format=yuv420p`;
   }
 
-  // Add kinetic timed caption chunks or single drawtext captions
+  const skiaOverlayDir = path.join(cacheDir, "skia", cacheKey);
+  const skiaOverlays = await renderSceneSkiaOverlays({
+    scene,
+    width,
+    height,
+    overlayDir: skiaOverlayDir,
+    burnCaptions,
+    kineticCaptions,
+    captionPosition,
+    captionStyle,
+    captionSize,
+    visualFinish,
+    ...(motionGraphicText?.trim() ? { motionGraphicText: motionGraphicText.trim() } : {}),
+  });
+
+  if (skiaOverlays !== null) {
+    const args = [
+      "-y",
+      ...(isVideoClip ? ["-stream_loop", "-1"] : ["-loop", "1"]),
+      "-t",
+      String(duration),
+      "-i",
+      scene.image_path,
+    ];
+    for (const ov of skiaOverlays) {
+      args.push("-i", ov.pngPath);
+    }
+
+    if (skiaOverlays.length === 0) {
+      args.push("-an", "-vf", filterChain);
+    } else {
+      const stages: string[] = [`[0:v]${filterChain}[base]`];
+      let lastLabel = "base";
+      for (let i = 0; i < skiaOverlays.length; i++) {
+        const ov = skiaOverlays[i]!;
+        const outLabel = i === skiaOverlays.length - 1 ? "vout" : `v${i}`;
+        const startT = Math.max(0, ov.startSeconds).toFixed(2);
+        const endT = Math.max(ov.startSeconds + 0.05, ov.endSeconds).toFixed(2);
+        stages.push(
+          `[${lastLabel}][${i + 1}:v]overlay=0:0:enable='between(t,${startT},${endT})':format=auto[${outLabel}]`,
+        );
+        lastLabel = outLabel;
+      }
+      args.push("-an", "-filter_complex", stages.join(";"), "-map", "[vout]");
+    }
+
+    args.push(
+      "-c:v",
+      "libx264",
+      "-preset",
+      qualityPreset,
+      "-threads",
+      "1",
+      "-crf",
+      "22",
+      "-r",
+      String(fps),
+      "-pix_fmt",
+      "yuv420p",
+      chunkPath,
+    );
+
+    assertNotAborted(signal);
+    try {
+      await execFileAsync("ffmpeg", args, signal ? { signal } : {});
+    } finally {
+      await fs.rm(skiaOverlayDir, { recursive: true, force: true }).catch(() => {});
+    }
+    return chunkPath;
+  }
+
+  // Fallback: FFmpeg drawtext/drawbox pipeline when Skia overlay rendering is disabled or unavailable
   const isPortrait = height > width;
   if (burnCaptions) {
     const fontPrefix =

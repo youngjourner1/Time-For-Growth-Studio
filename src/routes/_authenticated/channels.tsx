@@ -49,6 +49,7 @@ import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { VISUAL_STYLE_PRESETS, findVisualStylePreset } from "@/lib/visual-styles";
 import { EDGE_TTS_VOICES } from "@/lib/edge-tts-voices";
+import { KOKORO_VOICES } from "@/lib/kokoro-voices";
 import { ChannelStrategyPanel } from "@/components/ChannelStrategyPanel";
 
 export const Route = createFileRoute("/_authenticated/channels")({
@@ -1359,18 +1360,27 @@ function ChannelCard({
               {dnaObj["auto_voiceover_render"] === true && (
                 <label className="grid gap-1 text-xs">
                   <span className="text-[11px] font-medium text-muted-foreground">
-                    Default Edge-TTS Voice
+                    Default Auto-Narration Voice (Kokoro-82M or Edge-TTS)
                   </span>
                   <select
                     value={toText(dnaObj["default_edge_voice"]) || "edge-en-US-ChristopherNeural"}
                     onChange={(e) => updateDnaField("default_edge_voice", e.target.value)}
                     className="rounded-md border border-border bg-card px-2.5 py-1.5 text-xs"
                   >
-                    {EDGE_TTS_VOICES.map((voice) => (
-                      <option key={voice.id} value={voice.id}>
-                        {voice.name}
-                      </option>
-                    ))}
+                    <optgroup label="Kokoro-82M (Warm Documentary Neural)">
+                      {KOKORO_VOICES.map((voice) => (
+                        <option key={voice.id} value={voice.id}>
+                          {voice.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Edge-TTS (Free Cloud Neural)">
+                      {EDGE_TTS_VOICES.map((voice) => (
+                        <option key={voice.id} value={voice.id}>
+                          {voice.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 </label>
               )}

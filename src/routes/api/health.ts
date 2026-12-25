@@ -13,15 +13,26 @@ async function probeBinary(cmd: string, args: string[]): Promise<boolean> {
   }
 }
 
+async function probeSkia(): Promise<boolean> {
+  try {
+    const spec = "@napi-rs/canvas";
+    const mod = await import(/* @vite-ignore */ spec);
+    return typeof mod.createCanvas === "function";
+  } catch {
+    return false;
+  }
+}
+
 export const Route = createFileRoute("/api/health")({
   server: {
     handlers: {
       GET: async () => {
-        const [ffmpeg, edgeTts] = await Promise.all([
+        const [ffmpeg, edgeTts, skia] = await Promise.all([
           probeBinary("ffmpeg", ["-version"]),
           probeBinary("python", ["-m", "edge_tts", "--version"]).then((ok) =>
             ok ? true : probeBinary("python3", ["-m", "edge_tts", "--version"]),
           ),
+          probeSkia(),
         ]);
 
         return Response.json(
@@ -33,6 +44,11 @@ export const Route = createFileRoute("/api/health")({
             capabilities: {
               ffmpeg,
               edgeTts,
+              kokoroTts:
+                Boolean(process.env["KOKORO_BASE_URL"]?.trim()) ||
+                process.env["ENABLE_IN_PROCESS_KOKORO"] === "true",
+              skia,
+              remoteMcp: true,
               inProcessScheduler: process.env["ENABLE_IN_PROCESS_SCHEDULER"] === "true",
               supabaseConfigured: Boolean(
                 process.env["SUPABASE_URL"] && process.env["SUPABASE_SERVICE_ROLE_KEY"],

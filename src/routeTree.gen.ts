@@ -25,10 +25,14 @@ import { Route as ApiConcatEditExportUploadRouteImport } from './routes/api/conc
 import { Route as ApiGenerateImageRouteImport } from './routes/api/generate-image'
 import { Route as ApiGenerateMusicRouteImport } from './routes/api/generate-music'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiMcpRouteImport } from './routes/api/mcp'
 import { Route as ApiMediaUploadRouteImport } from './routes/api/media-upload'
 import { Route as ApiRenderVideoRouteImport } from './routes/api/render-video'
 import { Route as ApiSaveThumbnailRouteImport } from './routes/api/save-thumbnail'
+import { Route as OauthAuthorizeRouteImport } from './routes/oauth/authorize'
 import { Route as AuthenticatedProjectsIdRouteImport } from './routes/_authenticated/projects.$id'
+import { Route as ApiOauthRegisterRouteImport } from './routes/api/oauth/register'
+import { Route as ApiOauthTokenRouteImport } from './routes/api/oauth/token'
 import { Route as ApiYoutubePublishRenderRouteImport } from './routes/api/youtube/publish-render'
 import { Route as ApiYoutubeThumbnailRouteImport } from './routes/api/youtube/thumbnail'
 import { Route as ApiYoutubeUploadRouteImport } from './routes/api/youtube/upload'
@@ -117,6 +121,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMcpRoute = ApiMcpRouteImport.update({
+  id: '/api/mcp',
+  path: '/api/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMediaUploadRoute = ApiMediaUploadRouteImport.update({
   id: '/api/media-upload',
   path: '/api/media-upload',
@@ -132,10 +141,25 @@ const ApiSaveThumbnailRoute = ApiSaveThumbnailRouteImport.update({
   path: '/api/save-thumbnail',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
+  id: '/oauth/authorize',
+  path: '/oauth/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedProjectsIdRoute = AuthenticatedProjectsIdRouteImport.update({
   id: '/projects/$id',
   path: '/projects/$id',
   getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const ApiOauthRegisterRoute = ApiOauthRegisterRouteImport.update({
+  id: '/api/oauth/register',
+  path: '/api/oauth/register',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOauthTokenRoute = ApiOauthTokenRouteImport.update({
+  id: '/api/oauth/token',
+  path: '/api/oauth/token',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiYoutubePublishRenderRoute = ApiYoutubePublishRenderRouteImport.update({
   id: '/api/youtube/publish-render',
@@ -185,10 +209,14 @@ export interface FileRoutesByFullPath {
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
@@ -212,10 +240,14 @@ export interface FileRoutesByTo {
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
@@ -241,10 +273,14 @@ export interface FileRoutesById {
   '/api/generate-image': typeof ApiGenerateImageRoute
   '/api/generate-music': typeof ApiGenerateMusicRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/api/media-upload': typeof ApiMediaUploadRoute
   '/api/render-video': typeof ApiRenderVideoRoute
   '/api/save-thumbnail': typeof ApiSaveThumbnailRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/_authenticated/projects/$id': typeof AuthenticatedProjectsIdRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/youtube/publish-render': typeof ApiYoutubePublishRenderRoute
   '/api/youtube/thumbnail': typeof ApiYoutubeThumbnailRoute
   '/api/youtube/upload': typeof ApiYoutubeUploadRoute
@@ -270,10 +306,14 @@ export interface FileRouteTypes {
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
+    | '/api/mcp'
     | '/api/media-upload'
     | '/api/render-video'
     | '/api/save-thumbnail'
+    | '/oauth/authorize'
     | '/projects/$id'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
@@ -297,10 +337,14 @@ export interface FileRouteTypes {
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
+    | '/api/mcp'
     | '/api/media-upload'
     | '/api/render-video'
     | '/api/save-thumbnail'
+    | '/oauth/authorize'
     | '/projects/$id'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
@@ -325,10 +369,14 @@ export interface FileRouteTypes {
     | '/api/generate-image'
     | '/api/generate-music'
     | '/api/health'
+    | '/api/mcp'
     | '/api/media-upload'
     | '/api/render-video'
     | '/api/save-thumbnail'
+    | '/oauth/authorize'
     | '/_authenticated/projects/$id'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/youtube/publish-render'
     | '/api/youtube/thumbnail'
     | '/api/youtube/upload'
@@ -347,9 +395,13 @@ export interface RootRouteChildren {
   ApiGenerateImageRoute: typeof ApiGenerateImageRoute
   ApiGenerateMusicRoute: typeof ApiGenerateMusicRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiMcpRoute: typeof ApiMcpRoute
   ApiMediaUploadRoute: typeof ApiMediaUploadRoute
   ApiRenderVideoRoute: typeof ApiRenderVideoRoute
   ApiSaveThumbnailRoute: typeof ApiSaveThumbnailRoute
+  OauthAuthorizeRoute: typeof OauthAuthorizeRoute
+  ApiOauthRegisterRoute: typeof ApiOauthRegisterRoute
+  ApiOauthTokenRoute: typeof ApiOauthTokenRoute
   ApiYoutubePublishRenderRoute: typeof ApiYoutubePublishRenderRoute
   ApiYoutubeThumbnailRoute: typeof ApiYoutubeThumbnailRoute
   ApiYoutubeUploadRoute: typeof ApiYoutubeUploadRoute
@@ -472,6 +524,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/mcp': {
+      id: '/api/mcp'
+      path: '/api/mcp'
+      fullPath: '/api/mcp'
+      preLoaderRoute: typeof ApiMcpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/media-upload': {
       id: '/api/media-upload'
       path: '/api/media-upload'
@@ -493,12 +552,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSaveThumbnailRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/authorize': {
+      id: '/oauth/authorize'
+      path: '/oauth/authorize'
+      fullPath: '/oauth/authorize'
+      preLoaderRoute: typeof OauthAuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/projects/$id': {
       id: '/_authenticated/projects/$id'
       path: '/projects/$id'
       fullPath: '/projects/$id'
       preLoaderRoute: typeof AuthenticatedProjectsIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/oauth/register': {
+      id: '/api/oauth/register'
+      path: '/api/oauth/register'
+      fullPath: '/api/oauth/register'
+      preLoaderRoute: typeof ApiOauthRegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/oauth/token': {
+      id: '/api/oauth/token'
+      path: '/api/oauth/token'
+      fullPath: '/api/oauth/token'
+      preLoaderRoute: typeof ApiOauthTokenRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/youtube/publish-render': {
       id: '/api/youtube/publish-render'
@@ -580,9 +660,13 @@ const rootRouteChildren: RootRouteChildren = {
   ApiGenerateImageRoute: ApiGenerateImageRoute,
   ApiGenerateMusicRoute: ApiGenerateMusicRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiMcpRoute: ApiMcpRoute,
   ApiMediaUploadRoute: ApiMediaUploadRoute,
   ApiRenderVideoRoute: ApiRenderVideoRoute,
   ApiSaveThumbnailRoute: ApiSaveThumbnailRoute,
+  OauthAuthorizeRoute: OauthAuthorizeRoute,
+  ApiOauthRegisterRoute: ApiOauthRegisterRoute,
+  ApiOauthTokenRoute: ApiOauthTokenRoute,
   ApiYoutubePublishRenderRoute: ApiYoutubePublishRenderRoute,
   ApiYoutubeThumbnailRoute: ApiYoutubeThumbnailRoute,
   ApiYoutubeUploadRoute: ApiYoutubeUploadRoute,

@@ -12,6 +12,11 @@ import {
   EDGE_TTS_VOICES,
   type EdgeTtsVoiceId,
 } from "@/lib/edge-tts.server";
+import {
+  isKokoroVoice,
+  synthesizeKokoroTts,
+  type KokoroVoiceId,
+} from "@/lib/kokoro-tts.server";
 
 const BUCKET = "generated-assets";
 const AUDIO_LIMIT = 50 * 1024 * 1024;
@@ -52,7 +57,12 @@ async function readJsonResponseLimited(response: Response, maxBytes: number): Pr
 export async function generateVoiceover(
   ctx: CoreCtx,
   projectId: string,
-  voice: OpenRouterVoice | (typeof GEMINI_TTS_VOICES)[number] | EdgeTtsVoiceId | string,
+  voice:
+    | OpenRouterVoice
+    | (typeof GEMINI_TTS_VOICES)[number]
+    | EdgeTtsVoiceId
+    | KokoroVoiceId
+    | string,
   requestId: string,
 ) {
   const { data: checkpoint, error: checkpointError } = await ctx.supabase
@@ -66,9 +76,10 @@ export async function generateVoiceover(
   if (checkpoint?.payload && typeof checkpoint.payload === "object") return;
 
   const isEdgeVoice = isEdgeTtsVoice(voice);
+  const isKokoroSelected = isKokoroVoice(voice);
   let config: ReturnType<typeof getMediaConfig> | null = null;
 
-  if (!isEdgeVoice) {
+  if (!isEdgeVoice && !isKokoroSelected) {
     const { data: settings, error: settingsError } = await ctx.supabase
       .from("user_settings")
       .select("prefs")
@@ -162,9 +173,19 @@ export async function generateVoiceover(
 
   let generatedAudio: { audio: Uint8Array; contentType: "audio/mpeg" | "audio/wav" };
   let alignedSubtitlesSrt: string | undefined;
-  const useEdge = isEdgeVoice || (!config && isEdgeTtsVoice(voice));
+  let kokoroEngineUsed: string | null = null;
+  const useKokoro = isKokoroSelected;
+  const useEdge = !useKokoro && (isEdgeVoice || (!config && isEdgeTtsVoice(voice)));
 
-  if (useEdge) {
+  if (useKokoro) {
+    const kokoroResult = await synthesizeKokoroTts(script, voice);
+    generatedAudio = {
+      audio: kokoroResult.bytes,
+      contentType: kokoroResult.contentType,
+    };
+    alignedSubtitlesSrt = kokoroResult.subtitleSrt;
+    kokoroEngineUsed = kokoroResult.engineUsed;
+  } else if (useEdge) {
     const edgeResult = await synthesizeEdgeTts(script, voice, { rate: "+5%" });
     generatedAudio = {
       audio: edgeResult.bytes,
@@ -306,12 +327,16 @@ export async function generateVoiceover(
     throw new Error("Could not load the existing project voiceover.");
   }
 
-  const providerLabel = useEdge
-    ? "Microsoft Edge Neural TTS (Free)"
-    : config?.provider === "gemini"
-      ? "Google Gemini"
-      : "OpenRouter";
-  const modelLabel = useEdge ? voice : config?.model ?? "edge-neural";
+  const providerLabel = useKokoro
+    ? kokoroEngineUsed === "edge_fallback"
+      ? "Kokoro TTS (Edge Fallback)"
+      : "Kokoro-82M Neural TTS (Free)"
+    : useEdge
+      ? "Microsoft Edge Neural TTS (Free)"
+      : config?.provider === "gemini"
+        ? "Google Gemini"
+        : "OpenRouter";
+  const modelLabel = useKokoro ? voice : useEdge ? voice : config?.model ?? "edge-neural";
 
   const voiceoverWrite = previousVoiceover
     ? await ctx.supabase

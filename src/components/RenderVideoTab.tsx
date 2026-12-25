@@ -26,6 +26,7 @@ import { getBackgroundStatus, startBackgroundVoiceover } from "@/lib/background.
 import { OPENROUTER_VOICES } from "@/lib/openrouter-voices";
 import { GEMINI_TTS_VOICES } from "@/lib/gemini-models";
 import { EDGE_TTS_VOICES, type EdgeTtsVoiceId } from "@/lib/edge-tts-voices";
+import { KOKORO_VOICES, type KokoroVoiceId } from "@/lib/kokoro-voices";
 import { getAiProviderStatus, getProjectBundle } from "@/lib/studio.functions";
 import { getYoutubeConnectionStatus } from "@/lib/youtube.functions";
 import { ConcatEmbeddedEditor } from "@/components/ConcatEmbeddedEditor";
@@ -41,7 +42,10 @@ type Scene = {
 };
 
 type VoiceChoice =
-  (typeof OPENROUTER_VOICES)[number] | (typeof GEMINI_TTS_VOICES)[number] | EdgeTtsVoiceId;
+  | (typeof OPENROUTER_VOICES)[number]
+  | (typeof GEMINI_TTS_VOICES)[number]
+  | EdgeTtsVoiceId
+  | KokoroVoiceId;
 
 type RenderJob = {
   id: string;
@@ -1270,6 +1274,13 @@ export function RenderVideoTab({
                 disabled={isGeneratingVoiceover || isQueueingVoiceover}
                 className="rounded-md border border-border bg-card p-2 text-xs"
               >
+                <optgroup label="Kokoro-82M Neural Voices (Free Local / Sidecar)">
+                  {KOKORO_VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </optgroup>
                 <optgroup label="Edge-TTS (100% Free Neural Voices)">
                   {EDGE_TTS_VOICES.map((v) => (
                     <option key={v.id} value={v.id}>
