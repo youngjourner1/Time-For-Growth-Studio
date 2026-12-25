@@ -11,7 +11,11 @@ import {
 } from "../src/lib/subtitles.ts";
 import { findVisualStylePreset, inferRenderFinish } from "../src/lib/visual-styles.ts";
 import { buildYoutubeUploadStatus } from "../src/lib/publishing/youtube-status.ts";
-import { readAutoRenderChannelConfig } from "../src/lib/auto-production-config.ts";
+import {
+  nextAutoHandoffPhase,
+  readAutoRenderChannelConfig,
+} from "../src/lib/auto-production-config.ts";
+import { describeOperatorStatus } from "../src/lib/production/operator-status.ts";
 import {
   buildVideoAnalyticsSnapshotRows,
   parseVideoAnalyticsRows,
@@ -27,6 +31,33 @@ import {
   assertSafePublicHttpsUrl,
   extractReadableTextFromHtml,
 } from "../src/lib/research/providers/web-url.ts";
+
+test("auto render handoff slices voice, then images, then the render queue", () => {
+  assert.equal(nextAutoHandoffPhase("voiceover", 0, false), "images");
+  assert.equal(nextAutoHandoffPhase("images", 4, false), "images");
+  assert.equal(nextAutoHandoffPhase("images", 0, false), "queue");
+  assert.equal(nextAutoHandoffPhase("queue", 0, false), "done");
+  assert.equal(nextAutoHandoffPhase("images", 3, true), "done");
+});
+
+test("operator status names the human action for a blocked production", () => {
+  const research = describeOperatorStatus(
+    "Approve a source-backed research package before generating script sections.",
+  );
+  assert.equal(research?.tone, "waiting");
+  assert.equal(research?.title, "Waiting for research approval");
+
+  const qc = describeOperatorStatus(
+    "Production is blocked by editorial quality failures. Resolve the blocking findings and rerun quality control.",
+  );
+  assert.equal(qc?.title, "Waiting on editorial QC");
+
+  const off = describeOperatorStatus(
+    "Final quality check finished. Render was not queued because auto voiceover and render is off for this channel.",
+  );
+  assert.equal(off?.title, "QC finished, render not queued");
+  assert.equal(describeOperatorStatus("Script section 2 of 8 written"), null);
+});
 
 test("visual style presets resolve by id, badge, and render finish heuristics", () => {
   assert.equal(findVisualStylePreset("retro-tv")?.renderFinish, "retro_tv");

@@ -1,5 +1,19 @@
 import { isEdgeTtsVoice } from "./edge-tts-voices.ts";
 
+export type AutoHandoffPhase = "voiceover" | "images" | "queue";
+
+/** One tick should do one slice. Image generation stays on the images phase until none remain. */
+export function nextAutoHandoffPhase(
+  phase: AutoHandoffPhase,
+  imagesRemaining: number,
+  skipped: boolean,
+): "images" | "queue" | "done" {
+  if (skipped) return "done";
+  if (phase === "voiceover") return "images";
+  if (phase === "images") return imagesRemaining > 0 ? "images" : "queue";
+  return "done";
+}
+
 export function readAutoRenderChannelConfig(dna: unknown): {
   enabled: boolean;
   voice: string;

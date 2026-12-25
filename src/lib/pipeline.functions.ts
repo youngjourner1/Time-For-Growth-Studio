@@ -221,6 +221,15 @@ export async function markStage(
   return patchPipeline(supabase, project.id, { [stage]: value }, lockToken);
 }
 
+const recentUsageByProject = new Map<string, { provider: string; model: string }>();
+
+/** Latest provider/model recorded for a project during this process. Stage events are insert-only. */
+export function consumeRecentUsage(
+  projectId: string,
+): { provider: string; model: string } | null {
+  return recentUsageByProject.get(projectId) ?? null;
+}
+
 export async function logUsage(
   supabase: any,
   userId: string,
@@ -228,6 +237,9 @@ export async function logUsage(
   kind: string,
   provider?: { name: string; model: string },
 ) {
+  if (projectId && provider?.name && provider.model) {
+    recentUsageByProject.set(projectId, { provider: provider.name, model: provider.model });
+  }
   const { error } = await supabase.from("api_usage").insert({
     user_id: userId,
     project_id: projectId,

@@ -9,10 +9,12 @@ import {
   runQualityControlCore,
   runScriptSectionCore,
   runStoryboardChunkCore,
+  consumeRecentUsage,
   type CoreCtx,
 } from "./pipeline.functions";
 
 import { advanceStandaloneShortOnce } from "./standalone-shorts.server";
+import { isAutoRenderEnabled, stepAutoHandoff } from "./auto-production.server";
 import { generateVoiceover } from "./voiceover.server";
 import { OPENROUTER_VOICES } from "./openrouter-voices";
 import { GEMINI_TTS_VOICES } from "./gemini-models";
@@ -109,6 +111,13 @@ async function advanceOnce(
     return advanceStandaloneShortOnce(ctx, projectId, lockToken);
   }
 
+  const handoff = p["auto_handoff"];
+  if (handoff === "voiceover" || handoff === "images" || handoff === "queue") {
+    const step = await stepAutoHandoff(ctx, projectId, handoff);
+    await setPipelineKey(ctx, projectId, "auto_handoff", step.nextPhase, lockToken);
+    return { done: step.nextPhase === "done", note: step.note };
+  }
+
   if (!p["foundation"]) {
     await runFoundationCore({ context: ctx, data });
     return { done: false, note: "Research and outline ready" };
@@ -193,7 +202,17 @@ async function advanceOnce(
         "Production is blocked by editorial quality failures. Resolve the blocking findings and rerun quality control.",
       );
     }
-    return { done: true, note: "Final quality check finished" };
+    if (await isAutoRenderEnabled(ctx, projectId)) {
+      await setPipelineKey(ctx, projectId, "auto_handoff", "voiceover", lockToken);
+      return {
+        done: false,
+        note: "Final quality check finished. Voiceover and render continue on the next ticks.",
+      };
+    }
+    return {
+      done: true,
+      note: "Final quality check finished. Render was not queued because auto voiceover and render is off for this channel.",
+    };
   }
   return { done: true, note: "All steps finished" };
 }
@@ -326,6 +345,15 @@ function stageOutputForNote(note: string) {
     "Voiceover ready": "voiceover",
     "Final short quality check finished": "quality_control",
   };
+  if (note.startsWith("Final quality check finished")) {
+    return { stage: "quality_control", key: "complete" };
+  }
+  if (note.startsWith("Auto render:") || note.startsWith("Voiceover ready.")) {
+    return { stage: "auto_render", key: note.slice(0, 80) };
+  }
+  if (note.startsWith("QC passed")) {
+    return { stage: "auto_render", key: "queued" };
+  }
   const stage = fixedStages[note];
   return stage ? { stage, key: "complete" } : null;
 }
@@ -339,6 +367,7 @@ async function saveStageOutput(
 ) {
   const output = stageOutputForNote(note);
   if (!output) return;
+  const usage = consumeRecentUsage(projectId);
   const { error } = await ctx.supabase.rpc("record_production_stage_output", {
     _run_id: job.runId,
     _stage: output.stage,
@@ -357,6 +386,8 @@ async function saveStageOutput(
       attempt_id: job.attemptId,
       stage: output.stage,
       event_name: "stage_completed",
+      provider: usage?.provider ?? null,
+      model: usage?.model ?? null,
       duration_ms: durationMs,
       retry_count: Math.max(0, job.attemptCount - 1),
       input_hash: job.inputHash,
@@ -544,28 +575,6 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           );
         if (res.done) {
           if (activeJob) await finishProductionJob(workerContext, activeJob);
-          if (!res.note.includes("Voiceover")) {
-            try {
-              const { queueAutoVoiceoverAndRenderIfEnabled } = await import(
-                "./auto-production.server"
-              );
-              const autoResult = await queueAutoVoiceoverAndRenderIfEnabled(
-                workerContext,
-                projectId,
-              );
-              if (autoResult?.note) {
-                await workerContext.supabase
-                  .from("projects")
-                  .update({ bg_note: autoResult.note })
-                  .eq("id", projectId);
-              }
-            } catch (autoErr) {
-              console.warn(
-                "[background] Optional auto-voiceover/render handoff skipped:",
-                autoErr instanceof Error ? autoErr.message : "Unexpected error.",
-              );
-            }
-          }
           return;
         }
       } catch (err) {
@@ -595,10 +604,11 @@ export async function workProject(ctx: CoreCtx, projectId: string, budgetMs: num
           .update({
             bg_attempts: attempts,
             bg_error: message.slice(0, 2000),
+            bg_note: message.slice(0, 500),
             ...(isVoiceoverTask ||
             attempts >= MAX_ATTEMPTS ||
             (jobStatus !== null && jobStatus !== "retry_wait")
-              ? { bg_status: "failed" }
+              ? { bg_status: jobStatus === "blocked" ? "blocked" : "failed" }
               : {}),
           })
           .eq("id", projectId)

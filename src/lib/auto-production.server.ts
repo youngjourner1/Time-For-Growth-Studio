@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import type { CoreCtx } from "@/lib/pipeline.functions";
 import { generateVoiceover } from "@/lib/voiceover.server";
-import { readAutoRenderChannelConfig } from "@/lib/auto-production-config";
+import {
+  nextAutoHandoffPhase,
+  readAutoRenderChannelConfig,
+  type AutoHandoffPhase,
+} from "@/lib/auto-production-config";
 import { buildTimelineFromBundle, type ProjectBundleInput } from "@/lib/rendering/importer";
 import { createRenderManifest } from "@/lib/publishing/phase1.server";
 import { resolveOwnedAssetStoragePath } from "@/lib/rendering/asset-path";
@@ -19,20 +23,78 @@ const BUCKET = "generated-assets";
  * When a channel enables `auto_voiceover_render`, synthesizes a free Edge-TTS
  * voiceover after editorial QC passes and queues a durable FFmpeg render job.
  */
+export async function isAutoRenderEnabled(ctx: CoreCtx, projectId: string): Promise<boolean> {
+  const { data: project } = await ctx.supabase
+    .from("projects")
+    .select("channel_id,status")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project?.channel_id || project.status === "needs_attention") return false;
+  const { data: channel } = await ctx.supabase
+    .from("channels")
+    .select("dna")
+    .eq("id", project.channel_id)
+    .maybeSingle();
+  return readAutoRenderChannelConfig(channel?.dna).enabled;
+}
+
+/**
+ * Advances one slice of the post-QC handoff so a single 45-second tick
+ * does not also synthesize voice, generate every scene image, and queue the render.
+ */
+export async function stepAutoHandoff(
+  ctx: CoreCtx,
+  projectId: string,
+  phase: AutoHandoffPhase,
+): Promise<{ nextPhase: "images" | "queue" | "done"; note: string }> {
+  const maxImages = phase === "images" ? 2 : 0;
+  const queueRender = phase === "queue";
+  const result = await queueAutoVoiceoverAndRenderIfEnabled(ctx, projectId, {
+    maxImages,
+    queueRender,
+  });
+  const nextPhase = nextAutoHandoffPhase(phase, result.imagesRemaining, result.skipped);
+  if (phase === "queue" && !result.skipped && !result.queuedRenderJobId) {
+    throw new Error(result.note ?? "Auto render could not queue a durable FFmpeg job.");
+  }
+  return {
+    nextPhase,
+    note:
+      result.note ??
+      (nextPhase === "images"
+        ? "Voiceover ready. Scene images continue on the next tick."
+        : nextPhase === "queue"
+          ? "Scene images ready. The render queues on the next tick."
+          : "Durable FFmpeg render queued."),
+  };
+}
+
 export async function queueAutoVoiceoverAndRenderIfEnabled(
   ctx: CoreCtx,
   projectId: string,
-): Promise<{ queuedRenderJobId: string | null; note: string | null }> {
+  options?: { maxImages?: number; queueRender?: boolean },
+): Promise<{
+  queuedRenderJobId: string | null;
+  note: string | null;
+  imagesRemaining: number;
+  skipped: boolean;
+}> {
   const { data: project, error: projectError } = await ctx.supabase
     .from("projects")
     .select("id,user_id,channel_id,title,duration_minutes,visual_style,pipeline,status")
     .eq("id", projectId)
     .maybeSingle();
+  const maxImages = options?.maxImages ?? 12;
+  const queueRender = options?.queueRender ?? true;
+  const idle = { queuedRenderJobId: null, imagesRemaining: 0, skipped: true };
   if (projectError || !project || !project.channel_id) {
-    return { queuedRenderJobId: null, note: null };
+    return {
+      ...idle,
+      note: "Final quality check finished. Render was not queued because this project has no channel.",
+    };
   }
   if (project.status === "needs_attention") {
-    return { queuedRenderJobId: null, note: null };
+    return { ...idle, note: null };
   }
 
   const { data: channel, error: channelError } = await ctx.supabase
@@ -40,10 +102,15 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
     .select("dna")
     .eq("id", project.channel_id)
     .maybeSingle();
-  if (channelError || !channel) return { queuedRenderJobId: null, note: null };
+  if (channelError || !channel) return { ...idle, note: null };
 
   const config = readAutoRenderChannelConfig(channel.dna);
-  if (!config.enabled) return { queuedRenderJobId: null, note: null };
+  if (!config.enabled) {
+    return {
+      ...idle,
+      note: "Final quality check finished. Render was not queued because auto voiceover and render is off for this channel.",
+    };
+  }
 
   // Do not duplicate an existing active or completed render job for this project
   const { data: existingRender } = await ctx.supabase
@@ -55,7 +122,12 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
     .limit(1)
     .maybeSingle();
   if (existingRender) {
-    return { queuedRenderJobId: existingRender.id, note: null };
+    return {
+      queuedRenderJobId: existingRender.id,
+      note: "Durable FFmpeg render is already queued.",
+      imagesRemaining: 0,
+      skipped: true,
+    };
   }
 
   // Step 1: Ensure a completed voiceover exists (Edge-TTS is 100% free & syncs captions)
@@ -70,6 +142,14 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
 
   if (!existingVoiceover?.audio_url) {
     await generateVoiceover(ctx, projectId, config.voice, `auto-qc-${projectId}`);
+  }
+  if (!queueRender && maxImages === 0) {
+    return {
+      queuedRenderJobId: null,
+      note: "Voiceover ready. Scene images continue on the next tick.",
+      imagesRemaining: 0,
+      skipped: false,
+    };
   }
 
   const isShort =
@@ -86,9 +166,8 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
     .order("scene_number");
 
   let generatedImagesCount = 0;
-  const missingImageScenes = (initialScenes ?? [])
-    .filter((s) => !s.image_url)
-    .slice(0, 12);
+  const scenesMissingImages = (initialScenes ?? []).filter((s) => !s.image_url);
+  const missingImageScenes = scenesMissingImages.slice(0, maxImages);
   if (missingImageScenes.length > 0) {
     for (const s of missingImageScenes) {
       try {
@@ -109,6 +188,22 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
         break; // Stop batch cleanly if provider key is missing or quota is exhausted
       }
     }
+  }
+  const imageAttemptFailed = missingImageScenes.length > 0 && generatedImagesCount === 0;
+  const imagesRemaining = imageAttemptFailed
+    ? 0
+    : Math.max(0, scenesMissingImages.length - generatedImagesCount);
+  if (!queueRender) {
+    return {
+      queuedRenderJobId: null,
+      note: imageAttemptFailed
+        ? "Auto render: scene images were skipped because image generation failed. The render queues on the next tick."
+        : imagesRemaining > 0
+          ? `Auto render: added ${generatedImagesCount} scene image${generatedImagesCount === 1 ? "" : "s"}. ${imagesRemaining} remaining.`
+          : "Scene images ready. The render queues on the next tick.",
+      imagesRemaining,
+      skipped: false,
+    };
   }
 
   // Step 3: Gather project bundle & private assets to register an immutable render manifest
@@ -133,7 +228,14 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
   ]);
 
   const scenes = scenesRes.data ?? [];
-  if (scenes.length === 0) return { queuedRenderJobId: null, note: null };
+  if (scenes.length === 0) {
+    return {
+      queuedRenderJobId: null,
+      note: "Auto render could not queue a video because the project has no scenes.",
+      imagesRemaining: 0,
+      skipped: false,
+    };
+  }
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tfg-auto-render-"));
   const assetsDir = path.join(tempDir, "assets");
@@ -260,6 +362,8 @@ export async function queueAutoVoiceoverAndRenderIfEnabled(
 
     return {
       queuedRenderJobId: queuedId,
+      imagesRemaining: 0,
+      skipped: false,
       note:
         generatedImagesCount > 0
           ? `QC passed · Generated ${generatedImagesCount} scene visuals, Edge-TTS voiceover & queued durable render`

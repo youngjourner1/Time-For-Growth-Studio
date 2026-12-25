@@ -25,6 +25,7 @@ import {
   runShorts,
 } from "@/lib/pipeline.functions";
 import { isIncomplete } from "@/lib/pipeline-runner";
+import { describeOperatorStatus } from "@/lib/production/operator-status";
 import { ContinueButton } from "@/components/ContinueButton";
 import { supabase } from "@/integrations/supabase/client";
 import { createZip, type ZipEntry } from "@/lib/zip";
@@ -728,6 +729,14 @@ function Workspace() {
     captions,
   } = data;
   const pipeline = (project.pipeline ?? {}) as Record<string, any>;
+  const operator = describeOperatorStatus(
+    project.bg_error ||
+      (project.bg_status === "blocked" ||
+      project.bg_status === "failed" ||
+      project.bg_status === "done"
+        ? project.bg_note
+        : null),
+  );
   const shortPackages = (pipeline["shorts"]?.["shorts"] ?? []) as any[];
   const researchPackageClaimIds = new Set<string>(
     (data.researchPackage?.claim_ids ?? []) as string[],
@@ -851,23 +860,41 @@ function Workspace() {
       )}
 
       {/* Production Issue or State Mismatch Banner */}
-      {(project.bg_status === "failed" ||
+      {(operator ||
+        project.bg_status === "failed" ||
+        project.bg_status === "blocked" ||
         project.bg_error ||
         error ||
         (pipeline["qc"] === "NEEDS_ATTENTION" && isIncomplete(pipeline))) && (
-        <div className="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 p-4 space-y-3">
+        <div
+          className={`mt-4 rounded-xl border p-4 space-y-3 ${
+            operator?.tone === "waiting" || operator?.tone === "progress"
+              ? "border-amber-500/40 bg-amber-500/10"
+              : "border-destructive/40 bg-destructive/10"
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
-              <div className="flex items-center gap-2 font-semibold text-xs text-destructive">
+              <div
+                className={`flex items-center gap-2 font-semibold text-xs ${
+                  operator?.tone === "waiting" || operator?.tone === "progress"
+                    ? "text-amber-200"
+                    : "text-destructive"
+                }`}
+              >
                 <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>Production Issue or State Mismatch Detected</span>
+                <span>
+                  {operator?.title ?? "Production Issue or State Mismatch Detected"}
+                </span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {project.bg_error ||
+                {operator?.detail ||
+                  project.bg_error ||
                   error ||
                   "A production step encountered an error or is out of sync."}
               </p>
             </div>
+            {operator?.tone === "waiting" || operator?.tone === "progress" ? null : (
             <button
               type="button"
               onClick={handleAutoRepair}
@@ -881,6 +908,7 @@ function Workspace() {
               )}
               <span>{isRepairing ? "Fixing Everything..." : "Fix Everything"}</span>
             </button>
+            )}
           </div>
         </div>
       )}
