@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Captions,
   Copy,
   Download,
@@ -9,6 +11,7 @@ import {
   EyeOff,
   Film,
   Layers,
+  Loader2,
   Lock,
   Magnet,
   Maximize2,
@@ -20,6 +23,7 @@ import {
   Redo2,
   RotateCcw,
   Scissors,
+  Send,
   SkipBack,
   SkipForward,
   Sliders,
@@ -34,6 +38,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import {
+  runStudioEditingCopilot,
+  type CopilotAction,
+} from "@/lib/studio-copilot.functions";
 
 export type StudioSceneInput = {
   id: string;
@@ -220,7 +228,9 @@ export function ProStudioTimeline({
   const [future, setFuture] = useState<StudioProjectState[]>([]);
   const [selectedClipId, setSelectedClipId] = useState<string>(state.clips[0]?.id ?? "");
   const [leftTab, setLeftTab] = useState<"scenes" | "audio" | "styles" | "text">("scenes");
-  const [inspectorTab, setInspectorTab] = useState<"clip" | "color" | "captions" | "audio">("clip");
+  const [inspectorTab, setInspectorTab] = useState<
+    "clip" | "color" | "captions" | "audio" | "copilot"
+  >("copilot");
   const [playing, setPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [loop, setLoop] = useState(false);
@@ -228,6 +238,19 @@ export function ProStudioTimeline({
   const [pxPerSecond, setPxPerSecond] = useState(32);
   const [playhead, setPlayhead] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+
+  const runCopilot = useServerFn(runStudioEditingCopilot);
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{ role: "user" | "assistant"; content: string; actionCount?: number }>
+  >([
+    {
+      role: "assistant",
+      content:
+        'Hi! Tell me how to edit this video and I\'ll do it right on the timeline — e.g. "Switch to 9:16, apply Survival Noir look, set captions to gold center large, and duck music to 18%."',
+    },
+  ]);
 
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -487,6 +510,238 @@ export function ProStudioTimeline({
     flash("Exported Studio timeline JSON");
   };
 
+  const applyCopilotActions = useCallback(
+    (actions: CopilotAction[]) => {
+      if (!actions.length) return;
+      let jumpTarget: number | null = null;
+      let selectTarget: string | null = null;
+
+      commit((prev) => {
+        let next: StudioProjectState = {
+          ...prev,
+          clips: prev.clips.map((c) => ({ ...c })),
+          grade: { ...prev.grade },
+          tracks: { ...prev.tracks },
+        };
+
+        const resolveIdx = (a: CopilotAction) => {
+          if (a.clipId) {
+            const byId = next.clips.findIndex((c) => c.id === a.clipId);
+            if (byId !== -1) return byId;
+          }
+          if (typeof a.sceneNumber === "number") {
+            const byNum = next.clips.findIndex((c) => c.sourceSceneNumber === a.sceneNumber);
+            if (byNum !== -1) return byNum;
+          }
+          return next.clips.findIndex((c) => c.id === selectedClipId);
+        };
+
+        for (const a of actions) {
+          switch (a.type) {
+            case "set_aspect":
+              if (a.aspect) next.aspect = a.aspect;
+              break;
+            case "set_color_preset": {
+              const found = COLOR_PRESETS.find((p) => p.name === a.preset);
+              if (found) next.grade = { ...found.grade };
+              break;
+            }
+            case "adjust_color":
+              next.grade = {
+                ...next.grade,
+                preset: "Custom",
+                ...(typeof a.brightness === "number" ? { brightness: a.brightness } : {}),
+                ...(typeof a.contrast === "number" ? { contrast: a.contrast } : {}),
+                ...(typeof a.saturation === "number" ? { saturation: a.saturation } : {}),
+                ...(typeof a.warmth === "number" ? { warmth: a.warmth } : {}),
+              };
+              break;
+            case "set_caption_style":
+              if (a.captionStyle) next.captionStyle = a.captionStyle;
+              break;
+            case "set_caption_position":
+              if (a.captionPosition) next.captionPosition = a.captionPosition;
+              break;
+            case "set_caption_size":
+              if (a.captionSize) next.captionSize = a.captionSize;
+              break;
+            case "set_track_visibility":
+              if (a.track === "video" && typeof a.visible === "boolean")
+                next.tracks.videoVisible = a.visible;
+              if (a.track === "motion" && typeof a.visible === "boolean")
+                next.tracks.mgVisible = a.visible;
+              if (a.track === "captions" && typeof a.visible === "boolean")
+                next.tracks.captionsVisible = a.visible;
+              if (a.track === "voice" && typeof a.visible === "boolean")
+                next.tracks.voMuted = !a.visible;
+              if (a.track === "music" && typeof a.visible === "boolean")
+                next.tracks.musicMuted = !a.visible;
+              break;
+            case "update_audio":
+              if (typeof a.voVolume === "number") next.tracks.voVolume = a.voVolume;
+              if (typeof a.musicVolume === "number") next.tracks.musicVolume = a.musicVolume;
+              if (typeof a.autoDuck === "boolean") next.tracks.autoDuck = a.autoDuck;
+              if (typeof a.voMuted === "boolean") next.tracks.voMuted = a.voMuted;
+              if (typeof a.musicMuted === "boolean") next.tracks.musicMuted = a.musicMuted;
+              break;
+            case "update_clip": {
+              const idx = resolveIdx(a);
+              if (idx !== -1) {
+                const cur = next.clips[idx]!;
+                next.clips[idx] = {
+                  ...cur,
+                  ...(typeof a.duration === "number" ? { duration: a.duration } : {}),
+                  ...(a.camera ? { camera: a.camera } : {}),
+                  ...(a.transition ? { transition: a.transition } : {}),
+                  ...(typeof a.motionGraphicText === "string"
+                    ? { motionGraphicText: a.motionGraphicText }
+                    : {}),
+                  ...(typeof a.captionText === "string" ? { captionText: a.captionText } : {}),
+                };
+                selectTarget = cur.id;
+              }
+              break;
+            }
+            case "update_all_clips":
+              next.clips = next.clips.map((c) => ({
+                ...c,
+                ...(typeof a.duration === "number" ? { duration: a.duration } : {}),
+                ...(a.camera ? { camera: a.camera } : {}),
+                ...(a.transition ? { transition: a.transition } : {}),
+              }));
+              break;
+            case "duplicate_clip": {
+              const idx = resolveIdx(a);
+              if (idx !== -1) {
+                const src = next.clips[idx]!;
+                const copyId = `${src.id}-ai-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+                next.clips.splice(idx + 1, 0, {
+                  ...src,
+                  id: copyId,
+                  label: `${src.label} Copy`,
+                });
+                selectTarget = copyId;
+              }
+              break;
+            }
+            case "delete_clip": {
+              const idx = resolveIdx(a);
+              if (idx !== -1 && next.clips.length > 1) {
+                next.clips.splice(idx, 1);
+                selectTarget = next.clips[Math.min(idx, next.clips.length - 1)]?.id ?? null;
+              }
+              break;
+            }
+            case "move_clip": {
+              const idx = resolveIdx(a);
+              const delta = a.direction === "left" ? -1 : 1;
+              const target = idx + delta;
+              if (idx !== -1 && target >= 0 && target < next.clips.length) {
+                const [item] = next.clips.splice(idx, 1);
+                next.clips.splice(target, 0, item!);
+                selectTarget = item!.id;
+              }
+              break;
+            }
+            case "jump_to_clip": {
+              const idx = resolveIdx(a);
+              if (idx !== -1) {
+                let start = 0;
+                for (let j = 0; j < idx; j++) start += next.clips[j]!.duration;
+                jumpTarget = start;
+                selectTarget = next.clips[idx]!.id;
+              }
+              break;
+            }
+            case "reset_timeline":
+              next = buildInitialState(scenes, isShort);
+              selectTarget = next.clips[0]?.id ?? null;
+              jumpTarget = 0;
+              break;
+          }
+        }
+        return next;
+      });
+
+      if (selectTarget) setSelectedClipId(selectTarget);
+      if (jumpTarget !== null) setPlayhead(jumpTarget);
+    },
+    [commit, selectedClipId, scenes, isShort],
+  );
+
+  const sendCopilotMessage = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || chatBusy) return;
+      setChatInput("");
+      setChatMessages((prev) => [...prev, { role: "user", content: text }]);
+      setChatBusy(true);
+      try {
+        const res = await runCopilot({
+          data: {
+            message: text,
+            history: chatMessages.slice(-6).map((m) => ({
+              role: m.role,
+              content: m.content,
+            })),
+            state: {
+              projectTitle,
+              aspect: state.aspect,
+              captionStyle: state.captionStyle,
+              captionPosition: state.captionPosition,
+              captionSize: state.captionSize,
+              grade: state.grade,
+              tracks: {
+                videoVisible: state.tracks.videoVisible,
+                mgVisible: state.tracks.mgVisible,
+                captionsVisible: state.tracks.captionsVisible,
+                voMuted: state.tracks.voMuted,
+                voVolume: state.tracks.voVolume,
+                musicMuted: state.tracks.musicMuted,
+                musicVolume: state.tracks.musicVolume,
+                autoDuck: state.tracks.autoDuck,
+              },
+              selectedClipId: selectedClip?.id ?? null,
+              clips: state.clips.map((c) => ({
+                id: c.id,
+                sourceSceneNumber: c.sourceSceneNumber,
+                label: c.label,
+                narration: c.narration.slice(0, 240),
+                duration: c.duration,
+                camera: c.camera,
+                transition: c.transition,
+                motionGraphicText: c.motionGraphicText,
+                captionText: c.captionText,
+              })),
+            },
+          },
+        });
+        applyCopilotActions(res.actions);
+        setChatMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: res.reply, actionCount: res.actions.length },
+        ]);
+        if (res.actions.length > 0) {
+          flash(`AI applied ${res.actions.length} edit${res.actions.length === 1 ? "" : "s"}`);
+        }
+      } catch (err) {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content:
+              err instanceof Error
+                ? `Could not run AI edit: ${err.message}`
+                : "Could not reach your AI provider. Check Settings → AI Providers.",
+          },
+        ]);
+      } finally {
+        setChatBusy(false);
+      }
+    },
+    [chatBusy, runCopilot, chatMessages, projectTitle, state, selectedClip, applyCopilotActions, flash],
+  );
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -608,6 +863,13 @@ export function ProStudioTimeline({
               {toast}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setInspectorTab("copilot")}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+          >
+            <Bot className="h-3.5 w-3.5" /> AI Copilot
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -905,11 +1167,12 @@ export function ProStudioTimeline({
           </div>
         </div>
 
-        {/* RIGHT: Properties Inspector */}
+        {/* RIGHT: Properties Inspector + AI Copilot */}
         <div className="flex flex-col rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
-          <div className="grid grid-cols-4 border-b border-zinc-800 bg-zinc-950/60 text-[10px] font-semibold">
+          <div className="grid grid-cols-5 border-b border-zinc-800 bg-zinc-950/60 text-[10px] font-semibold">
             {(
               [
+                ["copilot", "AI", Bot],
                 ["clip", "Clip", Sliders],
                 ["color", "Color", Palette],
                 ["captions", "Text", Captions],
@@ -1175,6 +1438,78 @@ export function ProStudioTimeline({
                   />
                 </label>
               </>
+            )}
+
+            {inspectorTab === "copilot" && (
+              <div className="flex h-[310px] flex-col gap-2">
+                <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+                  {chatMessages.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className={`rounded-lg px-2.5 py-2 text-[11px] leading-relaxed ${
+                        m.role === "user"
+                          ? "ml-4 bg-amber-500/20 text-amber-100 border border-amber-500/30"
+                          : "mr-2 bg-zinc-950/90 text-zinc-200 border border-zinc-800"
+                      }`}
+                    >
+                      <p>{m.content}</p>
+                      {typeof m.actionCount === "number" && m.actionCount > 0 && (
+                        <p className="mt-1 text-[10px] font-semibold text-emerald-400">
+                          Applied {m.actionCount} timeline edit{m.actionCount === 1 ? "" : "s"}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                  {chatBusy && (
+                    <div className="mr-2 flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-2 text-[11px] text-zinc-400">
+                      <Loader2 className="h-3 w-3 animate-spin text-emerald-400" /> Editing timeline…
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    "Make 9:16 Short",
+                    "Warm Story look",
+                    "Gold center captions",
+                    "Duck music to 18%",
+                  ].map((quick) => (
+                    <button
+                      key={quick}
+                      type="button"
+                      disabled={chatBusy}
+                      onClick={() => void sendCopilotMessage(quick)}
+                      className="rounded border border-zinc-700 bg-zinc-950/70 px-1.5 py-0.5 text-[9px] text-zinc-300 hover:border-amber-400/60 hover:text-amber-200 disabled:opacity-40"
+                    >
+                      {quick}
+                    </button>
+                  ))}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void sendCopilotMessage(chatInput);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    disabled={chatBusy}
+                    placeholder="Ask AI to edit anything…"
+                    className="min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={chatBusy || !chatInput.trim()}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-emerald-500 text-zinc-950 hover:bg-emerald-400 disabled:opacity-40"
+                    title="Send edit instruction"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              </div>
             )}
           </div>
         </div>

@@ -634,7 +634,9 @@ function Settings() {
                         Scopes: {agent.scope}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        Expires: {new Date(agent.expiresAt).toLocaleString()}
+                        {Date.parse(agent.expiresAt) - Date.now() > 365 * 86_400 * 1000
+                          ? "Session: Persistent until disconnected"
+                          : `Expires: ${new Date(agent.expiresAt).toLocaleString()}`}
                       </p>
                     </div>
                     <button

@@ -9,8 +9,10 @@ import {
   verifyPkceS256,
 } from "./oauth-core.ts";
 
-const ACCESS_TTL_SECONDS = 3600; // 1 hour
-const REFRESH_TTL_SECONDS = 30 * 86_400; // 30 days
+// Persistent until explicitly disconnected via Settings -> AI Agents -> Disconnect.
+// 10 years fits comfortably inside 32-bit signed expires_in and ISO timestamps.
+const ACCESS_TTL_SECONDS = 10 * 365 * 86_400; // 10 years
+const REFRESH_TTL_SECONDS = 10 * 365 * 86_400; // 10 years
 const CODE_TTL_SECONDS = 300; // 5 minutes
 
 export type RegisteredOAuthClient = {
