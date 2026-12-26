@@ -1,9 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
@@ -44,6 +39,10 @@ function isNewerVersion(latest: string, current: string): boolean {
 
 async function readCurrentVersion(): Promise<string> {
   try {
+    const [{ default: fs }, { default: path }] = await Promise.all([
+      import("node:fs/promises"),
+      import("node:path"),
+    ]);
     const pkgPath = path.resolve(process.cwd(), "package.json");
     const raw = await fs.readFile(pkgPath, "utf8");
     const parsed = JSON.parse(raw) as { version?: unknown };
@@ -53,7 +52,7 @@ async function readCurrentVersion(): Promise<string> {
   } catch {
     // Fallback below
   }
-  return "1.0.2";
+  return "1.4.0";
 }
 
 export const checkForStudioUpdates = createServerFn({ method: "GET" })
@@ -152,6 +151,13 @@ export const applyStudioUpdateAndRestart = createServerFn({ method: "POST" })
       throw new Error("Update URL must come from the official Time-For-Growth-Studio GitHub Releases.");
     }
 
+    const [{ spawn }, { default: fs }, { default: os }, { default: path }] = await Promise.all([
+      import("node:child_process"),
+      import("node:fs/promises"),
+      import("node:os"),
+      import("node:path"),
+    ]);
+
     const appRoot = process.cwd();
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tfg-update-"));
     const zipPath = path.join(tmpDir, "update.zip");
@@ -206,6 +212,11 @@ export const installDesktopShortcut = createServerFn({ method: "POST" })
     if (process.platform !== "win32") {
       throw new Error("Desktop shortcuts can only be auto-created on Windows.");
     }
+    const [{ spawn }, { existsSync }, { default: path }] = await Promise.all([
+      import("node:child_process"),
+      import("node:fs"),
+      import("node:path"),
+    ]);
     const appRoot = process.cwd();
     const batPath = path.join(appRoot, "Start-TimeForGrowth-Studio.bat");
     if (!existsSync(batPath)) {

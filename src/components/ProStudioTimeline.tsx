@@ -42,6 +42,7 @@ import {
   runStudioEditingCopilot,
   type CopilotAction,
 } from "@/lib/studio-copilot.functions";
+import { CINEMATIC_LOOKS } from "@/lib/cinematic-looks";
 
 export type StudioSceneInput = {
   id: string;
@@ -103,7 +104,7 @@ type StudioProjectState = {
   tracks: TrackState;
 };
 
-const COLOR_PRESETS: Array<{ name: string; grade: ColorGrade }> = [
+const COLOR_PRESETS: Array<{ name: string; grade: ColorGrade; tag?: string }> = [
   {
     name: "Standard",
     grade: { preset: "Standard", brightness: 100, contrast: 100, saturation: 100, warmth: 0 },
@@ -128,6 +129,11 @@ const COLOR_PRESETS: Array<{ name: string; grade: ColorGrade }> = [
     name: "Vibrant Shorts",
     grade: { preset: "Vibrant Shorts", brightness: 106, contrast: 112, saturation: 128, warmth: 6 },
   },
+  ...CINEMATIC_LOOKS.map((look) => ({
+    name: look.name,
+    grade: look.colorGrade,
+    tag: look.bestFor,
+  })),
 ];
 
 function formatTimecode(seconds: number): string {
@@ -986,24 +992,49 @@ export function ProStudioTimeline({
             )}
 
             {leftTab === "styles" && (
-              <div className="grid grid-cols-2 gap-1.5">
-                {COLOR_PRESETS.map((p) => (
-                  <button
-                    key={p.name}
-                    type="button"
-                    onClick={() => {
-                      commit((prev) => ({ ...prev, grade: p.grade }));
-                      flash(`Applied look: ${p.name}`);
-                    }}
-                    className={`rounded-lg border p-2 text-left text-[10px] font-semibold transition ${
-                      state.grade.preset === p.name
-                        ? "border-amber-400 bg-amber-500/15 text-amber-200"
-                        : "border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-600"
-                    }`}
-                  >
-                    {p.name}
-                  </button>
-                ))}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {COLOR_PRESETS.filter((p) => !p.tag).map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => {
+                        commit((prev) => ({ ...prev, grade: p.grade }));
+                        flash(`Applied look: ${p.name}`);
+                      }}
+                      className={`rounded-lg border p-2 text-left text-[10px] font-semibold transition ${
+                        state.grade.preset === p.name
+                          ? "border-amber-400 bg-amber-500/15 text-amber-200"
+                          : "border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-600"
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+                <p className="pt-1 text-[9px] font-semibold uppercase tracking-wider text-amber-400">
+                  Cinematic Film Looks
+                </p>
+                <div className="grid gap-1.5">
+                  {COLOR_PRESETS.filter((p) => Boolean(p.tag)).map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => {
+                        commit((prev) => ({ ...prev, grade: p.grade }));
+                        flash(`Applied Cinematic look: ${p.name}`);
+                      }}
+                      className={`rounded-lg border p-2 text-left transition ${
+                        state.grade.preset === p.name
+                          ? "border-amber-400 bg-amber-500/15 text-amber-100"
+                          : "border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-600"
+                      }`}
+                    >
+                      <p className="text-[10px] font-semibold">{p.name}</p>
+                      <p className="text-[9px] text-zinc-400">{p.tag}</p>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 

@@ -1,12 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-
-const execFileAsync = promisify(execFile);
 
 export type ReadinessCheckItem = {
   id: string;
@@ -48,61 +42,74 @@ export type AgentConnectionSnapshot = {
   error?: string;
 };
 
-async function probeCommand(
-  cmd: string,
-  args: string[],
-): Promise<{ ok: boolean; output: string }> {
-  try {
-    const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: 3_500 });
-    const text = (stdout || stderr || "").trim().split(/\r?\n/)[0] ?? "";
-    return { ok: true, output: text.slice(0, 120) };
-  } catch {
-    return { ok: false, output: "" };
-  }
-}
-
-async function probeSkiaCanvas(): Promise<{ ok: boolean; output: string }> {
-  try {
-    const spec = "@napi-rs/canvas";
-    const mod = (await import(/* @vite-ignore */ spec)) as { createCanvas?: unknown };
-    return typeof mod.createCanvas === "function"
-      ? { ok: true, output: "@napi-rs/canvas ready" }
-      : { ok: false, output: "createCanvas unavailable" };
-  } catch {
-    return { ok: false, output: "Module not installed" };
-  }
-}
-
-async function probeKokoro(): Promise<{ ok: boolean; output: string }> {
-  const baseUrl = process.env["KOKORO_BASE_URL"]?.trim().replace(/\/+$/, "");
-  if (baseUrl) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2_500);
-      const res = await fetch(`${baseUrl}/v1/models`, { signal: controller.signal });
-      clearTimeout(timer);
-      return res.ok
-        ? { ok: true, output: `Online at ${baseUrl}` }
-        : { ok: false, output: `Reachable (${res.status}) at ${baseUrl}` };
-    } catch {
-      return { ok: false, output: `Not reachable at ${baseUrl}` };
-    }
-  }
-  if (process.env["ENABLE_IN_PROCESS_KOKORO"] === "true") {
-    return { ok: true, output: "In-process kokoro-js enabled" };
-  }
-  return { ok: false, output: "Not configured (Edge-TTS fallback active)" };
-}
-
 export const runSystemReadinessCheck = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async (): Promise<SystemReadinessReport> => {
-    const [ffmpeg, edgePy, edgePy3, skia, kokoro, cloudflared, docker, dotnet] =
+    const [{ execFile }, { existsSync }, { resolve }, { promisify }] = await Promise.all([
+      import("node:child_process"),
+      import("node:fs"),
+      import("node:path"),
+      import("node:util"),
+    ]);
+
+    const execFileAsync = promisify(execFile);
+
+    const probeCommand = async (
+      cmd: string,
+      args: string[],
+    ): Promise<{ ok: boolean; output: string }> => {
+      try {
+        const { stdout, stderr } = await execFileAsync(cmd, args, {
+          timeout: 8_000,
+          windowsHide: true,
+        });
+        const text = (stdout || stderr || "").trim().split(/\r?\n/)[0] ?? "";
+        return { ok: true, output: text.slice(0, 120) };
+      } catch {
+        return { ok: false, output: "" };
+      }
+    };
+
+    const probeSkiaCanvas = async (): Promise<{ ok: boolean; output: string }> => {
+      try {
+        const spec = "@napi-rs/canvas";
+        const mod = (await import(/* @vite-ignore */ spec)) as { createCanvas?: unknown };
+        return typeof mod.createCanvas === "function"
+          ? { ok: true, output: "@napi-rs/canvas ready" }
+          : { ok: false, output: "createCanvas unavailable" };
+      } catch {
+        return { ok: false, output: "Module not installed" };
+      }
+    };
+
+    const probeKokoro = async (): Promise<{ ok: boolean; output: string }> => {
+      const baseUrl = process.env["KOKORO_BASE_URL"]?.trim().replace(/\/+$/, "");
+      if (baseUrl) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3_000);
+          const res = await fetch(`${baseUrl}/v1/models`, { signal: controller.signal });
+          clearTimeout(timer);
+          return res.ok
+            ? { ok: true, output: `Online at ${baseUrl}` }
+            : { ok: false, output: `Reachable (${res.status}) at ${baseUrl}` };
+        } catch {
+          return { ok: false, output: `Not reachable at ${baseUrl}` };
+        }
+      }
+      if (process.env["ENABLE_IN_PROCESS_KOKORO"] === "true") {
+        return { ok: true, output: "In-process kokoro-js enabled" };
+      }
+      return { ok: false, output: "Not configured (Edge-TTS fallback active)" };
+    };
+
+    const [ffmpeg, edgePy, edgePy3, skia, skiaPy, kokoro, cloudflared, docker, dotnet] =
       await Promise.all([
         probeCommand("ffmpeg", ["-version"]),
         probeCommand("python", ["-m", "edge_tts", "--version"]),
         probeCommand("python3", ["-m", "edge_tts", "--version"]),
         probeSkiaCanvas(),
+        probeCommand("python", ["-c", "import skia; print('skia-python ready')"]),
         probeKokoro(),
         probeCommand("cloudflared", ["--version"]),
         probeCommand("docker", ["--version"]),
@@ -133,7 +140,7 @@ export const runSystemReadinessCheck = createServerFn({ method: "POST" })
         oauthTablesOk = !mRes.error;
         oauthDetail = mRes.error
           ? `Run 0019_remote_mcp_oauth.sql (${mRes.error.message})`
-          : "Migration 0019 active";
+          : "Migration 0019 active (persistent sessions)";
       } catch (err) {
         supabaseDetail = err instanceof Error ? err.message : "Connection failed";
       }
@@ -200,6 +207,17 @@ export const runSystemReadinessCheck = createServerFn({ method: "POST" })
         required: false,
         detail: skia.ok ? skia.output : "Using FFmpeg drawtext fallback",
         fixCommand: "npm install @napi-rs/canvas",
+      },
+      {
+        id: "cinematic_skill",
+        label: "Cinematic Film Engine (skia-python)",
+        category: "media",
+        ok: skiaPy.ok,
+        required: false,
+        detail: skiaPy.ok
+          ? "Ready for Moh4696/cinematic-skill code-drawn films"
+          : "Optional — install for Python Skia documentary films",
+        fixCommand: "pip install skia-python numpy pillow",
       },
       {
         id: "edge_tts",

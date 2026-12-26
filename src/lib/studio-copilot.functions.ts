@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { CINEMATIC_LOOKS, CINEMATIC_STORY_RULES } from "@/lib/cinematic-looks";
 
 const CopilotClipSchema = z.object({
   id: z.string(),
@@ -59,7 +60,20 @@ export type CopilotAction = {
     | "jump_to_clip"
     | "reset_timeline";
   aspect?: "16:9" | "9:16";
-  preset?: "Standard" | "Minimal Crisp" | "Warm Story" | "Survival Noir" | "Retro TV" | "Vibrant Shorts";
+  preset?:
+    | "Standard"
+    | "Minimal Crisp"
+    | "Warm Story"
+    | "Survival Noir"
+    | "Retro TV"
+    | "Vibrant Shorts"
+    | "Evidence Wall"
+    | "Dark Slate"
+    | "Light Studio"
+    | "Charcoal"
+    | "Blueprint"
+    | "Warm Paper"
+    | "Night Space";
   brightness?: number;
   contrast?: number;
   saturation?: number;
@@ -133,6 +147,13 @@ const COPILOT_SCHEMA = {
               "Survival Noir",
               "Retro TV",
               "Vibrant Shorts",
+              "Evidence Wall",
+              "Dark Slate",
+              "Light Studio",
+              "Charcoal",
+              "Blueprint",
+              "Warm Paper",
+              "Night Space",
             ],
           },
           brightness: { type: "number", minimum: 60, maximum: 140 },
@@ -198,10 +219,13 @@ export const runStudioEditingCopilot = createServerFn({ method: "POST" })
       .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
       .join("\n");
 
+    const cinematicSummary = CINEMATIC_LOOKS.map((l) => `${l.name} (${l.bestFor})`).join("; ");
     const instructions = `You are the built-in AI Video Editing Copilot inside Time-For-Growth-Studio.
 When the user asks to edit their video timeline, return the exact structured actions to apply immediately on the timeline and a brief, friendly reply summarizing what you changed.
 Only include fields relevant to each action type.
-Available color presets: Standard, Minimal Crisp, Warm Story, Survival Noir, Retro TV, Vibrant Shorts.
+Available color presets: Standard, Minimal Crisp, Warm Story, Survival Noir, Retro TV, Vibrant Shorts, plus Cinematic Film looks from Moh4696/cinematic-skill: ${cinematicSummary}.
+Follow these cinematic storytelling rules when directing edits or advising the creator:
+${CINEMATIC_STORY_RULES.map((r, i) => `${i + 1}. ${r}`).join("\n")}
 Use "update_clip" with either clipId or sceneNumber to edit one scene.
 Use "update_all_clips" to change camera, transition, or duration across every clip.
 If the user asks a general question or asks for advice without requesting an edit, return actions: [].

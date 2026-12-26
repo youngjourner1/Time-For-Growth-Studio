@@ -41,6 +41,7 @@ import {
   installDesktopShortcut,
   type StudioUpdateCheckResult,
 } from "@/lib/app-updater.functions";
+import { CINEMATIC_SKILL_INSTALL_CMD } from "@/lib/cinematic-looks";
 import { CustomAiKeysSection } from "@/components/CustomAiKeysSection";
 import { EDGE_TTS_VOICES } from "@/lib/edge-tts-voices";
 import { KOKORO_VOICES } from "@/lib/kokoro-voices";
@@ -119,6 +120,9 @@ function Settings() {
   const [installingShortcut, setInstallingShortcut] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [connectTarget, setConnectTarget] = useState<
+    "claude" | "chatgpt" | "cursor" | "windsurf" | "vscode" | "custom" | null
+  >(null);
 
   useEffect(() => {
     if (data?.settings) setPrefs(data.settings);
@@ -399,7 +403,7 @@ function Settings() {
               <h2 className="text-base font-semibold">Computer Readiness Diagnostics</h2>
               <p className="text-xs text-muted-foreground">
                 One-click check for everything needed on this device to generate scripts, neural
-                voices, Skia captions, FFmpeg MP4 renders, and remote AI agent connections.
+                voices, Skia captions, Cinematic Film renders, FFmpeg MP4s, and remote AI agents.
               </p>
             </div>
             <button
@@ -415,6 +419,35 @@ function Settings() {
               )}
               <span>{readiness ? "Re-run Check" : "Run Check Now"}</span>
             </button>
+          </div>
+
+          {/* Cinematic Film Skill Quick Card */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-xs">
+            <div>
+              <p className="font-semibold text-foreground">
+                Cinematic Film Engine (Moh4696/cinematic-skill)
+              </p>
+              <p className="mt-0.5 text-muted-foreground">
+                7 Cinematic looks (Evidence Wall, Slate, Light Studio, Charcoal, Blueprint, Warm
+                Paper, Night) are built into <b>Studio → FX</b> &amp; the AI Copilot. Install the
+                full coding-agent skill for Python Skia documentaries:
+              </p>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5">
+              <code className="font-mono text-[11px]">{CINEMATIC_SKILL_INSTALL_CMD}</code>
+              <button
+                type="button"
+                onClick={() => void copyText("cinematic-cmd", CINEMATIC_SKILL_INSTALL_CMD)}
+                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="Copy install command"
+              >
+                {copiedId === "cinematic-cmd" ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
           </div>
 
           {!readiness ? (
@@ -653,6 +686,222 @@ function Settings() {
               </div>
             </div>
           )}
+
+          {/* VidIQ-Style One-Click Agent Connect Gallery */}
+          <div className="grid gap-3">
+            <h3 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+              Choose an AI Agent to Connect
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "claude",
+                    name: "Claude",
+                    sub: "Web, Mobile & Desktop",
+                    mode: "OAuth 2.1 Remote MCP",
+                    url: "https://claude.ai/settings/connectors",
+                    match: /claude|anthropic/i,
+                    accent: "text-amber-500",
+                  },
+                  {
+                    id: "chatgpt",
+                    name: "ChatGPT",
+                    sub: "Apps & Connectors",
+                    mode: "OAuth 2.1 Remote MCP",
+                    url: "https://chatgpt.com/#settings/Connectors",
+                    match: /chatgpt|openai/i,
+                    accent: "text-emerald-500",
+                  },
+                  {
+                    id: "cursor",
+                    name: "Cursor",
+                    sub: "AI Code Editor",
+                    mode: "Local stdio / Remote MCP",
+                    url: "https://docs.cursor.com/context/model-context-protocol",
+                    match: /cursor/i,
+                    accent: "text-sky-500",
+                  },
+                  {
+                    id: "windsurf",
+                    name: "Windsurf",
+                    sub: "Cascade Agent IDE",
+                    mode: "Local stdio / Remote MCP",
+                    url: "https://docs.windsurf.com/windsurf/cascade/mcp",
+                    match: /windsurf|codeium/i,
+                    accent: "text-cyan-500",
+                  },
+                  {
+                    id: "vscode",
+                    name: "VS Code",
+                    sub: "GitHub Copilot MCP",
+                    mode: "Local stdio / Remote MCP",
+                    url: "https://code.visualstudio.com/docs/copilot/chat/mcp-servers",
+                    match: /vscode|copilot/i,
+                    accent: "text-blue-500",
+                  },
+                  {
+                    id: "custom",
+                    name: "Other MCP Agent",
+                    sub: "Any compatible client",
+                    mode: "OAuth 2.1 / Bearer",
+                    url: "",
+                    match: /agent|mcp/i,
+                    accent: "text-purple-500",
+                  },
+                ] as const
+              ).map((card) => {
+                const isConnected = connectedAgents.some((a) => card.match.test(a.clientName));
+                const isOpen = connectTarget === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-4 transition ${
+                      isOpen
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                        : isConnected
+                          ? "border-emerald-500/35 bg-emerald-500/5"
+                          : "border-border bg-background/60 hover:border-foreground/40"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className={`text-sm font-bold ${card.accent}`}>{card.name}</p>
+                        <p className="text-[11px] text-muted-foreground">{card.sub}</p>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isConnected
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {isConnected ? "Connected" : "Not linked"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-muted-foreground">{card.mode}</span>
+                      <button
+                        type="button"
+                        onClick={() => setConnectTarget(isOpen ? null : card.id)}
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                          isConnected
+                            ? "border border-border bg-background hover:bg-accent"
+                            : "bg-foreground text-background hover:opacity-90"
+                        }`}
+                      >
+                        <Plug className="h-3 w-3" />
+                        <span>{isConnected ? "Manage" : "Connect"}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {connectTarget && (
+              <div className="grid gap-3 rounded-xl border border-primary/35 bg-primary/5 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-bold text-foreground">
+                    Connect{" "}
+                    {connectTarget === "claude"
+                      ? "Claude"
+                      : connectTarget === "chatgpt"
+                        ? "ChatGPT"
+                        : connectTarget === "cursor"
+                          ? "Cursor"
+                          : connectTarget === "windsurf"
+                            ? "Windsurf"
+                            : connectTarget === "vscode"
+                              ? "VS Code"
+                              : "Custom MCP Client"}{" "}
+                    — Account Selection Flow
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setConnectTarget(null)}
+                    className="text-[11px] text-muted-foreground hover:text-foreground"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {connectTarget === "claude" || connectTarget === "chatgpt" || connectTarget === "custom" ? (
+                  <ol className="list-decimal space-y-2 pl-5 text-muted-foreground">
+                    <li>
+                      Ensure your public HTTPS tunnel is running (copy the{" "}
+                      <code>cloudflared</code> command below if connecting remotely).
+                    </li>
+                    <li>
+                      Copy your Remote MCP URL below and paste it into{" "}
+                      <strong className="text-foreground">
+                        {connectTarget === "claude"
+                          ? "Claude → Settings → Connectors → Add custom connector"
+                          : connectTarget === "chatgpt"
+                            ? "ChatGPT → Settings → Apps & Connectors → Create (OAuth)"
+                            : "your MCP client's remote server URL"}
+                      </strong>
+                      .
+                    </li>
+                    <li>
+                      Click <strong className="text-foreground">Connect</strong> — your Studio
+                      account selector opens automatically (choose{" "}
+                      <strong className="text-foreground">Continue with Google</strong> or email).
+                      Once approved, your session stays{" "}
+                      <strong className="text-foreground">persistent until you disconnect</strong>.
+                    </li>
+                  </ol>
+                ) : (
+                  <p className="text-muted-foreground">
+                    Copy the pre-filled <code>stdio</code> JSON config below (already linked to your
+                    Studio account ID) and paste it into your editor&apos;s MCP settings file.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {(connectTarget === "claude" || connectTarget === "chatgpt") && (
+                    <a
+                      href={
+                        connectTarget === "claude"
+                          ? "https://claude.ai/settings/connectors"
+                          : "https://chatgpt.com/#settings/Connectors"
+                      }
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                    >
+                      <span>
+                        Open {connectTarget === "claude" ? "Claude" : "ChatGPT"} Connectors
+                      </span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void copyText("modal-mcp-url", liveMcpUrl)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold hover:bg-accent"
+                  >
+                    {copiedId === "modal-mcp-url" ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>Copy MCP URL</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void agentQuery.refetch()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold hover:bg-accent"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${agentQuery.isFetching ? "animate-spin" : ""}`}
+                    />
+                    <span>Verify Connection</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Remote MCP URL + Tunnel Command */}
           <div className="grid gap-4 md:grid-cols-2">
