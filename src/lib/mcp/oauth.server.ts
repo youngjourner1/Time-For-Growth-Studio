@@ -102,6 +102,27 @@ export async function authenticateStudioCredentialsForOAuth(
   return data.user.id;
 }
 
+export async function authenticateSupabaseAccessTokenForOAuth(
+  accessToken: string,
+): Promise<string> {
+  const token = accessToken.trim();
+  if (!token) throw new Error("Missing Supabase access token.");
+  const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+  const publishableKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+  if (!supabaseUrl || !publishableKey) {
+    throw new Error("Supabase authentication is not configured on the server.");
+  }
+  const authClient = createClient<Database>(supabaseUrl, publishableKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await authClient.auth.getUser(token);
+  if (error || !data.user?.id) {
+    throw new Error("Google sign-in session could not be verified. Please try again.");
+  }
+  return data.user.id;
+}
+
 export async function createOAuthAuthorizationCode(input: {
   clientId: string;
   userId: string;

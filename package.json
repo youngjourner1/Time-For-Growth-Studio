@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --experimental-strip-types scripts/dev-desktop.ts",
     "dev:web": "vite dev",
+    "release:desktop": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-desktop-release.ps1",
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",

@@ -1,0 +1,113 @@
+param(
+  [int]$Port = 8080,
+  [switch]$WithTunnel,
+  [switch]$CheckOnly
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Resolve-Path (Join-Path $PSScriptRoot "..")
+Set-Location $Root
+
+Write-Host "=== Time-For-Growth-Studio Desktop Host ===" -ForegroundColor Cyan
+
+# 1. Auto-check required tools
+$nodeOk = [bool](Get-Command node -ErrorAction SilentlyContinue)
+$ffmpegOk = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
+$cfOk = [bool](Get-Command cloudflared -ErrorAction SilentlyContinue)
+$dotnetOk = [bool](Get-Command dotnet -ErrorAction SilentlyContinue)
+$envOk = Test-Path (Join-Path $Root ".env")
+
+Write-Host ("Node.js:     {0}" -f ($(if ($nodeOk) { "OK ($(node -v))" } else { "MISSING" })))
+Write-Host ("FFmpeg:      {0}" -f ($(if ($ffmpegOk) { "OK" } else { "MISSING (winget install --id Gyan.FFmpeg)" })))
+Write-Host ("cloudflared: {0}" -f ($(if ($cfOk) { "OK" } else { "Optional (winget install --id Cloudflare.cloudflared)" })))
+Write-Host (".NET SDK:    {0}" -f ($(if ($dotnetOk) { "OK" } else { "Optional (browser fallback used)" })))
+Write-Host (".env file:   {0}" -f ($(if ($envOk) { "OK" } else { "MISSING" })))
+
+if ($CheckOnly) {
+  exit 0
+}
+
+if (-not $nodeOk) {
+  Write-Host "Node.js 22+ is required. Install it from https://nodejs.org/" -ForegroundColor Red
+  exit 1
+}
+
+if (-not $envOk -and (Test-Path (Join-Path $Root ".env.example"))) {
+  Copy-Item (Join-Path $Root ".env.example") (Join-Path $Root ".env")
+  Write-Host "Created .env from .env.example. Fill in your Supabase keys before signing in." -ForegroundColor Yellow
+}
+
+if (-not (Test-Path (Join-Path $Root "node_modules"))) {
+  Write-Host "Installing dependencies (first run)..." -ForegroundColor Yellow
+  npm install --no-audit --no-fund
+}
+
+$ServerEntry = Join-Path $Root ".output\server\index.mjs"
+if (-not (Test-Path $ServerEntry)) {
+  Write-Host "Building production server bundle (first run)..." -ForegroundColor Yellow
+  $env:NITRO_PRESET = "node-server"
+  npm run build
+}
+
+$HubUrl = "http://127.0.0.1:$Port/"
+$AlreadyUp = $false
+try {
+  $null = Invoke-WebRequest -Uri "${HubUrl}api/health" -TimeoutSec 2 -UseBasicParsing
+  $AlreadyUp = $true
+} catch {}
+
+$ServerProc = $null
+if (-not $AlreadyUp) {
+  Write-Host "Starting Time-For-Growth-Studio server on $HubUrl ..." -ForegroundColor Green
+  $env:PORT = "$Port"
+  $env:HOST = "127.0.0.1"
+  $ServerProc = Start-Process -FilePath "node" -ArgumentList @("--env-file=.env", ".output/server/index.mjs") -WorkingDirectory $Root -PassThru -WindowStyle Minimized
+
+  for ($i = 0; $i -lt 45; $i++) {
+    Start-Sleep -Milliseconds 500
+    try {
+      $null = Invoke-WebRequest -Uri "${HubUrl}api/health" -TimeoutSec 2 -UseBasicParsing
+      break
+    } catch {}
+  }
+} else {
+  Write-Host "Studio server is already running on $HubUrl" -ForegroundColor Green
+}
+
+$TunnelProc = $null
+if ($WithTunnel -and $cfOk) {
+  Write-Host "Starting Cloudflare Tunnel for remote Claude/ChatGPT MCP..." -ForegroundColor Green
+  $TunnelProc = Start-Process -FilePath "cloudflared" -ArgumentList @("tunnel", "--url", "http://localhost:$Port") -PassThru
+}
+
+# Launch native Windows Desktop Host executable if present, else dotnet run, else default browser
+$PublishedExe = Join-Path $Root "desktop-host\desktop-host.exe"
+$ReleaseExe = Join-Path $Root "desktop-host\bin\Release\net10.0-windows\win-x64\publish\desktop-host.exe"
+$DebugExe = Join-Path $Root "desktop-host\bin\Debug\net10.0-windows\desktop-host.exe"
+$CsProj = Join-Path $Root "desktop-host\desktop-host.csproj"
+
+try {
+  if (Test-Path $PublishedExe) {
+    & $PublishedExe --url $HubUrl
+  } elseif (Test-Path $ReleaseExe) {
+    & $ReleaseExe --url $HubUrl
+  } elseif (Test-Path $DebugExe) {
+    & $DebugExe --url $HubUrl
+  } elseif ($dotnetOk -and (Test-Path $CsProj)) {
+    dotnet run --project $CsProj -- --url $HubUrl
+  } else {
+    Write-Host "Opening Studio in default browser: $HubUrl" -ForegroundColor Cyan
+    Start-Process $HubUrl
+    if ($ServerProc) {
+      Write-Host "Press Enter to stop the local Studio server..." -ForegroundColor Yellow
+      [void](Read-Host)
+    }
+  }
+} finally {
+  if ($TunnelProc -and -not $TunnelProc.HasExited) {
+    Stop-Process -Id $TunnelProc.Id -Force -ErrorAction SilentlyContinue
+  }
+  if ($ServerProc -and -not $ServerProc.HasExited) {
+    Stop-Process -Id $ServerProc.Id -Force -ErrorAction SilentlyContinue
+  }
+}

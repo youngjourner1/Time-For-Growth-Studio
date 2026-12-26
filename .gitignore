@@ -11,6 +11,7 @@ node_modules
 output/
 dist
 dist-ssr
+dist-release
 .output
 .vinxi
 .tanstack/**

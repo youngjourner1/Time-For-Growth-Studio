@@ -60,6 +60,9 @@ export default defineConfig({
   envDefine: false,
   vite: {
     plugins: [localPipelineScheduler()],
+    server: {
+      allowedHosts: [".trycloudflare.com", "localhost", "127.0.0.1"],
+    },
   },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
