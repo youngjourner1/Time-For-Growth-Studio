@@ -90,19 +90,45 @@ try {
 } catch {}
 
 $ServerProc = $null
+$LogDir = Join-Path $Root "logs"
+$ServerErrLog = Join-Path $LogDir "desktop-server.err.log"
+$ServerOutLog = Join-Path $LogDir "desktop-server.out.log"
+
 if (-not $AlreadyUp) {
+  New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
   Write-Host "Starting Time-For-Growth-Studio server on $HubUrl ..." -ForegroundColor Green
   $env:PORT = "$Port"
   $env:HOST = "127.0.0.1"
-  $ServerProc = Start-Process -FilePath "node" -ArgumentList @("--env-file=.env", ".output/server/index.mjs") -WorkingDirectory $Root -PassThru -WindowStyle Minimized
+  $ServerProc = Start-Process -FilePath "node" `
+    -ArgumentList @("--env-file=.env", ".output/server/index.mjs") `
+    -WorkingDirectory $Root `
+    -PassThru `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $ServerOutLog `
+    -RedirectStandardError $ServerErrLog
 
-  for ($i = 0; $i -lt 45; $i++) {
+  $ServerReady = $false
+  for ($i = 0; $i -lt 60; $i++) {
+    if ($ServerProc.HasExited) {
+      Write-Host "ERROR: Studio server exited unexpectedly (code $($ServerProc.ExitCode))." -ForegroundColor Red
+      if (Test-Path $ServerErrLog) { Get-Content $ServerErrLog -Tail 30 }
+      exit 1
+    }
     Start-Sleep -Milliseconds 500
     try {
       $null = Invoke-WebRequest -Uri "${HubUrl}api/health" -TimeoutSec 2 -UseBasicParsing
+      $ServerReady = $true
       break
     } catch {}
   }
+
+  if (-not $ServerReady) {
+    Write-Host "ERROR: Timed out waiting for Studio server on $HubUrl." -ForegroundColor Red
+    if (Test-Path $ServerErrLog) { Get-Content $ServerErrLog -Tail 30 }
+    if (-not $ServerProc.HasExited) { Stop-Process -Id $ServerProc.Id -Force -ErrorAction SilentlyContinue }
+    exit 1
+  }
+  Write-Host "Studio server is healthy on $HubUrl" -ForegroundColor Green
 } else {
   Write-Host "Studio server is already running on $HubUrl" -ForegroundColor Green
 }
@@ -119,13 +145,17 @@ $ReleaseExe = Join-Path $Root "desktop-host\bin\Release\net10.0-windows\win-x64\
 $DebugExe = Join-Path $Root "desktop-host\bin\Debug\net10.0-windows\desktop-host.exe"
 $CsProj = Join-Path $Root "desktop-host\desktop-host.csproj"
 
+$ExeToRun = $null
+if (Test-Path $PublishedExe) { $ExeToRun = $PublishedExe }
+elseif (Test-Path $ReleaseExe) { $ExeToRun = $ReleaseExe }
+elseif (Test-Path $DebugExe) { $ExeToRun = $DebugExe }
+
 try {
-  if (Test-Path $PublishedExe) {
-    & $PublishedExe --url $HubUrl
-  } elseif (Test-Path $ReleaseExe) {
-    & $ReleaseExe --url $HubUrl
-  } elseif (Test-Path $DebugExe) {
-    & $DebugExe --url $HubUrl
+  if ($ExeToRun) {
+    Write-Host "Opening Time-For-Growth-Studio Desktop Host..." -ForegroundColor Cyan
+    # Use Start-Process -Wait so PowerShell waits for the WinExe GUI window to close
+    # before the finally block shuts down the local server.
+    Start-Process -FilePath $ExeToRun -ArgumentList @("--url", $HubUrl) -WorkingDirectory $Root -Wait
   } elseif ($dotnetOk -and (Test-Path $CsProj)) {
     dotnet run --project $CsProj -- --url $HubUrl
   } else {
