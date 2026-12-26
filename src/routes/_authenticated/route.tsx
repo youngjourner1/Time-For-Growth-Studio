@@ -2,13 +2,13 @@ import { createFileRoute, Link, Outlet, redirect, useRouterState } from "@tansta
 import { useState } from "react";
 import {
   CalendarDays,
+  Clapperboard,
   Folder,
   LayoutDashboard,
   Menu,
   Settings,
   Sparkles,
   Tv,
-  Video,
   Youtube,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -28,7 +28,7 @@ export const Route = createFileRoute("/_authenticated")({
 const NAV = [
   { to: "/studio", label: "Dashboard", icon: LayoutDashboard },
   { to: "/create", label: "Create content", icon: Sparkles },
-  { to: "/render", label: "Render & Edit", icon: Video },
+  { to: "/render", label: "Studio", icon: Clapperboard },
   { to: "/channels", label: "Channels & DNA", icon: Tv },
   { to: "/calendar", label: "Calendar", icon: CalendarDays },
   { to: "/youtube", label: "YouTube channel", icon: Youtube },
