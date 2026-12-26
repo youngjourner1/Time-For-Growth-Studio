@@ -37,16 +37,24 @@ if (-not $envOk -and (Test-Path (Join-Path $Root ".env.example"))) {
   Write-Host "Created .env from .env.example. Fill in your Supabase keys before signing in." -ForegroundColor Yellow
 }
 
-if (-not (Test-Path (Join-Path $Root "node_modules"))) {
-  Write-Host "Installing dependencies (first run)..." -ForegroundColor Yellow
-  npm install --no-audit --no-fund
-}
-
 $ServerEntry = Join-Path $Root ".output\server\index.mjs"
+$HasPackageJson = Test-Path (Join-Path $Root "package.json")
+
 if (-not (Test-Path $ServerEntry)) {
+  if (-not $HasPackageJson) {
+    Write-Host "ERROR: Neither .output\server\index.mjs nor package.json was found in $Root." -ForegroundColor Red
+    Write-Host "Please download the complete Desktop Host release zip (v1.0.1 or newer) or run this inside the repository folder." -ForegroundColor Yellow
+    exit 1
+  }
+  if (-not (Test-Path (Join-Path $Root "node_modules"))) {
+    Write-Host "Installing dependencies (first run)..." -ForegroundColor Yellow
+    npm install --no-audit --no-fund
+  }
   Write-Host "Building production server bundle (first run)..." -ForegroundColor Yellow
   $env:NITRO_PRESET = "node-server"
   npm run build
+} else {
+  Write-Host "Server bundle: OK (.output\server\index.mjs ready)"
 }
 
 $HubUrl = "http://127.0.0.1:$Port/"
