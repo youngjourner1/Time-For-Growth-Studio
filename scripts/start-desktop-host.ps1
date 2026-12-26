@@ -1,7 +1,8 @@
 param(
   [int]$Port = 8080,
   [switch]$WithTunnel,
-  [switch]$CheckOnly
+  [switch]$CheckOnly,
+  [switch]$NoShortcut
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,6 +10,30 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $Root
 
 Write-Host "=== Time-For-Growth-Studio Desktop Host ===" -ForegroundColor Cyan
+
+# 0. Auto-install Desktop & Start Menu shortcuts (unless -CheckOnly or -NoShortcut)
+if (-not $CheckOnly -and -not $NoShortcut) {
+  try {
+    $BatPath = Join-Path $Root "Start-TimeForGrowth-Studio.bat"
+    if (Test-Path $BatPath) {
+      $WshShell = New-Object -ComObject WScript.Shell
+      $ShortcutTargets = @(
+        (Join-Path ([Environment]::GetFolderPath("Desktop")) "Time-For-Growth-Studio.lnk"),
+        (Join-Path ([Environment]::GetFolderPath("Programs")) "Time-For-Growth-Studio.lnk")
+      )
+      foreach ($LnkPath in $ShortcutTargets) {
+        $Sc = $WshShell.CreateShortcut($LnkPath)
+        $Sc.TargetPath = $BatPath
+        $Sc.WorkingDirectory = "$Root"
+        $Sc.Description = "Launch Time-For-Growth-Studio Desktop Host"
+        $Sc.Save()
+      }
+      Write-Host "Shortcuts:   OK (Desktop & Start Menu installed)"
+    }
+  } catch {
+    Write-Host "Shortcuts:   Skipped ($($_.Exception.Message))" -ForegroundColor Yellow
+  }
+}
 
 # 1. Auto-check required tools
 $nodeOk = [bool](Get-Command node -ErrorAction SilentlyContinue)

@@ -24,6 +24,8 @@ import {
   AlertTriangle,
   XCircle,
   ExternalLink,
+  Download,
+  MonitorDown,
 } from "lucide-react";
 import { getAiProviderStatus, getUsage, getWorkspace, saveSettings } from "@/lib/studio.functions";
 import {
@@ -33,6 +35,12 @@ import {
   type ReadinessCheckItem,
   type SystemReadinessReport,
 } from "@/lib/desktop-host.functions";
+import {
+  applyStudioUpdateAndRestart,
+  checkForStudioUpdates,
+  installDesktopShortcut,
+  type StudioUpdateCheckResult,
+} from "@/lib/app-updater.functions";
 import { CustomAiKeysSection } from "@/components/CustomAiKeysSection";
 import { EDGE_TTS_VOICES } from "@/lib/edge-tts-voices";
 import { KOKORO_VOICES } from "@/lib/kokoro-voices";
@@ -95,6 +103,9 @@ function Settings() {
   const save = useServerFn(saveSettings);
   const checkSystem = useServerFn(runSystemReadinessCheck);
   const revokeAgent = useServerFn(disconnectMcpAgent);
+  const checkUpdatesFn = useServerFn(checkForStudioUpdates);
+  const applyUpdateFn = useServerFn(applyStudioUpdateAndRestart);
+  const installShortcutFn = useServerFn(installDesktopShortcut);
 
   const [prefs, setPrefs] = useState<Record<string, Json>>({});
   const [msg, setMsg] = useState<{ text: string; type: "ok" | "err" } | null>(null);
@@ -102,6 +113,10 @@ function Settings() {
 
   const [readiness, setReadiness] = useState<SystemReadinessReport | null>(null);
   const [checkingSystem, setCheckingSystem] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<StudioUpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [installingShortcut, setInstallingShortcut] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
 
@@ -177,6 +192,55 @@ function Settings() {
       flash(e instanceof Error ? e.message : "Could not disconnect agent.", "err");
     } finally {
       setDisconnectingId(null);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const res = await checkUpdatesFn();
+      setUpdateInfo(res);
+      if (res.error) {
+        flash(res.error, "err");
+      } else if (res.updateAvailable) {
+        flash(`Update available: v${res.latestVersion} (you are on v${res.currentVersion}).`);
+      } else {
+        flash(`You're up to date on v${res.currentVersion}!`);
+      }
+    } catch (e) {
+      flash(e instanceof Error ? e.message : "Could not check for updates.", "err");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo?.downloadUrl) return;
+    setApplyingUpdate(true);
+    try {
+      const port =
+        typeof window !== "undefined" && window.location.port
+          ? parseInt(window.location.port, 10) || 8080
+          : 8080;
+      const res = await applyUpdateFn({
+        data: { downloadUrl: updateInfo.downloadUrl, port },
+      });
+      flash(res.message);
+    } catch (e) {
+      flash(e instanceof Error ? e.message : "Auto-update failed.", "err");
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleInstallShortcut = async () => {
+    setInstallingShortcut(true);
+    try {
+      const res = await installShortcutFn();
+      flash(res.message);
+    } catch (e) {
+      flash(e instanceof Error ? e.message : "Could not install desktop shortcut.", "err");
+    } finally {
+      setInstallingShortcut(false);
     }
   };
 
@@ -888,24 +952,124 @@ function Settings() {
       {/* TAB 5: Desktop Host & Release */}
       {activeTab === "desktop" && (
         <section className="grid gap-5 rounded-2xl border border-border bg-card p-6">
-          <div>
-            <h2 className="text-base font-semibold">Windows Desktop Host (v1.0.0)</h2>
-            <p className="text-xs text-muted-foreground">
-              Launch Time-For-Growth-Studio as a native Windows desktop app that automatically checks
-              your computer, starts the local server, and opens the Studio with MCP ready.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">
+                Windows Desktop Host{" "}
+                <span className="ml-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-primary">
+                  v{updateInfo?.currentVersion ?? "1.0.2"}
+                </span>
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Auto-update straight from GitHub Releases, auto-install Desktop &amp; Start Menu
+                shortcuts, and verify your PC before launching productions.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={installingShortcut}
+                onClick={() => void handleInstallShortcut()}
+                className="inline-flex items-center gap-2 rounded-lg border border-border px-3.5 py-2 text-xs font-semibold hover:bg-accent disabled:opacity-50"
+              >
+                {installingShortcut ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <MonitorDown className="h-3.5 w-3.5" />
+                )}
+                <span>Install Desktop Shortcut</span>
+              </button>
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => void handleCheckUpdates()}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                {checkingUpdates ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>{checkingUpdates ? "Checking…" : "Check for Updates"}</span>
+              </button>
+            </div>
           </div>
+
+          {/* Software Update Status Card */}
+          {updateInfo && (
+            <div
+              className={`grid gap-3 rounded-xl border p-4 ${
+                updateInfo.updateAvailable
+                  ? "border-emerald-500/40 bg-emerald-500/10"
+                  : updateInfo.error
+                    ? "border-amber-500/35 bg-amber-500/10"
+                    : "border-border bg-background/60"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">
+                    {updateInfo.updateAvailable
+                      ? `New version available: v${updateInfo.latestVersion}`
+                      : updateInfo.error
+                        ? "Could not check GitHub Releases"
+                        : `You're up to date (v${updateInfo.currentVersion})`}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {updateInfo.updateAvailable
+                      ? `Current: v${updateInfo.currentVersion} → Latest: v${updateInfo.latestVersion}${updateInfo.publishedAt ? ` (${new Date(updateInfo.publishedAt).toLocaleDateString()})` : ""}`
+                      : updateInfo.error || "No newer Desktop Host release found."}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {updateInfo.updateAvailable && updateInfo.downloadUrl && (
+                    <button
+                      type="button"
+                      disabled={applyingUpdate}
+                      onClick={() => void handleApplyUpdate()}
+                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {applyingUpdate ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      <span>{applyingUpdate ? "Updating & Restarting…" : "Update & Restart"}</span>
+                    </button>
+                  )}
+                  <a
+                    href={updateInfo.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold hover:bg-accent"
+                  >
+                    <span>Release Notes</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+              {updateInfo.updateAvailable && updateInfo.releaseNotes && (
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border border-border/60 bg-background/80 p-3 font-sans text-[11px] text-muted-foreground">
+                  {updateInfo.releaseNotes}
+                </pre>
+              )}
+              <p className="text-[11px] text-muted-foreground">
+                Your <code>.env</code> secrets and database stay untouched during automatic updates.
+              </p>
+            </div>
+          )}
 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="rounded-xl border border-border bg-background/60 p-4">
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <Laptop className="h-4 w-4 text-primary" />
-                One-Click Launcher
+                Auto-Installed Desktop Shortcut
               </div>
               <p className="mt-1.5 text-xs text-muted-foreground">
-                Double-click <code>Start-TimeForGrowth-Studio.bat</code> in the project folder. It
-                auto-checks Node.js, <code>.env</code>, dependencies, starts port <code>8080</code>,
-                and opens the native Windows Desktop Host window.
+                Launching <code>Start-TimeForGrowth-Studio.bat</code> automatically creates a{" "}
+                <b>Time-For-Growth-Studio</b> shortcut on your <b>Desktop</b> and{" "}
+                <b>Start Menu</b>, skips unnecessary <code>npm install</code> when bundled, and
+                opens the native Desktop Host window.
               </p>
             </div>
 
@@ -915,7 +1079,8 @@ function Settings() {
                 Build Portable Release Zip
               </div>
               <p className="mt-1.5 text-xs text-muted-foreground">
-                Package the Windows Desktop Host executable and launchers for GitHub Releases:
+                Package the Windows Desktop Host executable and pre-built server bundle for GitHub
+                Releases:
               </p>
               <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
                 <code className="truncate font-mono text-xs">npm run release:desktop</code>

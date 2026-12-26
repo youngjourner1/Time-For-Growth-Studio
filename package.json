@@ -1,5 +1,6 @@
 {
   "name": "time-for-growth-studio",
+  "version": "1.0.2",
   "private": true,
   "sideEffects": false,
   "type": "module",
