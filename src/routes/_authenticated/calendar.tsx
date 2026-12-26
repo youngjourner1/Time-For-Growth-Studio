@@ -171,19 +171,35 @@ function CalendarPage() {
   };
 
   return (
-    <main className="space-y-8">
-      <header className="space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-          Server-side scheduling
-        </p>
-        <h1 className="font-display text-3xl tracking-tight">PRODUCTION CALENDAR</h1>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Enabled slots queue durable production. Research, rights, policy, and publishing approvals
-          still apply. Public YouTube publishing remains manual; automatic publishing is off.
-        </p>
+    <main className="space-y-6">
+      <header className="rounded-2xl border border-border bg-gradient-to-br from-card via-card to-primary/5 p-6">
+        <div className="space-y-1.5">
+          <p className="inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-primary">
+            Server-Side Automation
+          </p>
+          <h1 className="font-display text-3xl tracking-tight">PRODUCTION CALENDAR</h1>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Schedule recurring video productions with durable server-side ticks. Public YouTube
+            publishing remains safe and manual unless explicitly triggered.
+          </p>
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2 text-[11px] font-semibold">
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {slots.filter((s) => s.enabled).length} Active Slot(s)
+          </span>
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {channels.length} Channel(s)
+          </span>
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {notifications.filter((n) => !n.read_at).length} Unread Alert(s)
+          </span>
+        </div>
       </header>
 
-      <form onSubmit={submit} className="grid gap-4 rounded-xl border border-border bg-card p-5">
+      <form
+        onSubmit={submit}
+        className="grid gap-4 rounded-2xl border border-border bg-card p-6 shadow-sm"
+      >
         <h2 className="font-display text-xl">
           {editingId ? "Edit recurring mission slot" : "Add a recurring mission slot"}
         </h2>

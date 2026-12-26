@@ -354,33 +354,54 @@ function Channels() {
   return (
     <div className="grid gap-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div>
-          <h1 className="font-display text-3xl tracking-tight">CHANNELS &amp; DNA</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Search YouTube niches, generate the best Channel &amp; Character DNA, and run multiple
-            distinct channels side by side.
-          </p>
+      <div className="rounded-2xl border border-border bg-gradient-to-br from-card via-card to-primary/5 p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-primary">
+              <Sparkles className="h-3 w-3" /> Multi-Channel Intelligence
+            </div>
+            <h1 className="font-display text-3xl tracking-tight">CHANNELS &amp; DNA</h1>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Search YouTube niches with 8–12 channel benchmarks, auto-discover profitable niches,
+              and synthesize Channel &amp; Character DNA.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/youtube"
+              className="flex items-center gap-1.5 rounded-xl border border-border bg-background/80 px-3.5 py-2 text-xs font-semibold hover:bg-accent"
+            >
+              <Youtube className="h-3.5 w-3.5 text-red-500" />
+              <span>{ytConnections.length} YouTube Account(s)</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => setShowKeySetup(!showKeySetup)}
+              className="flex items-center gap-2 rounded-xl border border-border bg-background/80 px-3.5 py-2 text-xs font-semibold hover:bg-accent"
+            >
+              <Key className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>YouTube API Key</span>
+              {showKeySetup ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/youtube"
-            className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium hover:bg-accent"
-          >
-            <Youtube className="h-3.5 w-3.5 text-red-500" />
-            <span>{ytConnections.length} Connected YouTube Account(s)</span>
-          </Link>
-
-          <button
-            type="button"
-            onClick={() => setShowKeySetup(!showKeySetup)}
-            className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium hover:bg-accent"
-          >
-            <Key className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>YouTube API Key (Optional)</span>
-            {showKeySetup ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-          </button>
+        <div className="mt-4 flex flex-wrap gap-2 text-[11px] font-semibold">
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {channels.length} Channel{channels.length === 1 ? "" : "s"}
+          </span>
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {allCharacters.length} Character{allCharacters.length === 1 ? "" : "s"}
+          </span>
+          <span className="rounded-lg border border-border/80 bg-background/70 px-3 py-1.5">
+            {ytConnections.length} Connected YouTube
+          </span>
         </div>
       </div>
 

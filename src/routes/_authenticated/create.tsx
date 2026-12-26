@@ -153,11 +153,20 @@ function Create() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <form onSubmit={run} className="rounded-xl border border-border bg-card p-5">
-        <h1 className="font-display text-3xl tracking-tight">CREATE NEW CONTENT</h1>
-        <p className="mt-1 text-sm text-muted-foreground mb-4">
-          Choose a production pipeline to run for this project.
-        </p>
+      <form
+        onSubmit={run}
+        className="rounded-2xl border border-border bg-gradient-to-br from-card via-card to-primary/5 p-6 shadow-sm"
+      >
+        <div className="mb-5 space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-primary">
+            <Sparkles className="h-3 w-3" /> AI Production Launcher
+          </div>
+          <h1 className="font-display text-3xl tracking-tight">CREATE NEW CONTENT</h1>
+          <p className="text-sm text-muted-foreground">
+            Choose a production pipeline — research, script, storyboard, captions &amp; Shorts pack
+            run automatically.
+          </p>
+        </div>
 
         {/* Pipeline Selector */}
         <div className="mb-6 grid grid-cols-1 sm:grid-cols-2 gap-3 p-1 rounded-xl bg-muted/40 border border-border">
